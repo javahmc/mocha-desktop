@@ -1,0 +1,133 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta http-equiv="Content-Security-Policy"
+        content="default-src 'self'; media-src 'self' file: blob:; img-src 'self' file: data:; style-src 'self' 'unsafe-inline'; script-src 'self'" />
+  <title>Mocha Voice Lab</title>
+  <link rel="stylesheet" href="voice-lab.css" />
+</head>
+<body>
+  <main>
+    <h1>✦ Mocha Voice Lab ✦</h1>
+    <p class="lede">
+      Give Mocha a real voice, Coffee. She clones it <strong>locally on your
+      3080</strong> with XTTS-v2 — samples and generated lines never leave
+      this PC. Piper covers instantly while a new line generates; repeated
+      lines are cached and instant.
+    </p>
+
+    <section id="engine-card" class="card">
+      <h2>Engine</h2>
+      <div id="engine-status">Checking…</div>
+      <div class="row">
+        <button id="setup-xtts" type="button">Set up XTTS (~5GB once)</button>
+      </div>
+      <div id="setup-progress" class="progress" hidden>
+        <div id="setup-bar"></div>
+      </div>
+      <p class="fine">
+        One-time download: Python + PyTorch CUDA + Coqui TTS, then the
+        XTTS model (~1.8GB) on first use. XTTS-v2 weights are under the
+        Coqui Public Model License — <strong>non-commercial use</strong>.
+        Personal desktop pet: fine.
+      </p>
+    </section>
+
+    <section class="card">
+      <h2>Your voice profiles</h2>
+      <div id="profiles">No profiles yet.</div>
+    </section>
+
+    <section class="card">
+      <h2>New profile</h2>
+
+      <label for="profile-name">Profile name</label>
+      <input id="profile-name" type="text" placeholder="e.g. Mocha (homegirl voice)" />
+
+      <div class="tabs" role="tablist">
+        <button id="tab-upload" type="button" class="tab active">Upload audio</button>
+        <button id="tab-record" type="button" class="tab">Record script lines</button>
+      </div>
+
+      <div id="pane-upload">
+        <div id="drop-zone" tabindex="0">
+          Drop a <strong>wav / mp3 / m4a</strong> here (30s–5min of clean
+          speech), or click to pick a file.
+          <div id="drop-name" class="fine"></div>
+        </div>
+        <input id="file-input" type="file" accept="audio/*,.wav,.mp3,.m4a" hidden />
+        <label for="source-kind">Where did this audio come from?</label>
+        <select id="source-kind">
+          <option value="upload">A person who said yes to their voice being used</option>
+          <option value="synthetic">Synthetic / licensed voice (e.g. ElevenLabs Voice Design export)</option>
+        </select>
+      </div>
+
+      <div id="pane-record" hidden>
+        <p class="fine">
+          Read each line naturally, like you're talking to a friend — laughs
+          and personality help. Aim for 60–120 seconds total. The lab trims
+          silence and stitches the best takes into one reference.
+        </p>
+        <div id="script-line" class="script-line"></div>
+        <div id="script-progress" class="fine"></div>
+        <div class="level-wrap"><div id="level-bar"></div></div>
+        <div id="level-note" class="fine">Mic level will show here while recording.</div>
+        <div class="row">
+          <button id="record-btn" type="button">● Record line</button>
+          <button id="skip-line" type="button">Skip line</button>
+          <button id="redo-line" type="button">Redo last</button>
+        </div>
+        <div id="takes-note" class="fine">No takes yet.</div>
+      </div>
+
+      <div id="reference-note" class="fine">No reference audio yet.</div>
+
+      <label class="consent">
+        <input id="consent-check" type="checkbox" />
+        <span>
+          <strong>Consent confirmed:</strong> the person in this audio said
+          yes to their voice being cloned for Mocha on this PC — or this is
+          a synthetic/licensed voice I have the rights to use. I understand
+          the profile, samples, and generated lines stay local and can be
+          deleted anytime.
+        </span>
+      </label>
+      <label for="consent-note">Consent note (stored with the profile)</label>
+      <input id="consent-note" type="text"
+             placeholder="e.g. Friend said yes on 2026-12-26, personal use on my PC" />
+
+      <div class="row">
+        <button id="create-profile" type="button">Create profile</button>
+      </div>
+      <div id="create-status" class="fine"></div>
+    </section>
+
+    <section class="card">
+      <h2>Test the voice</h2>
+      <label for="test-line">Test line</label>
+      <input id="test-line" type="text"
+             value="Morning, Coffee. I woke up cute, obviously. What are we building?" />
+      <div class="row">
+        <button id="test-play" type="button">▶ Hear it in the active voice</button>
+      </div>
+      <div id="test-status" class="fine"></div>
+      <p class="fine">
+        First generation loads the model and can take a while; after that a
+        fresh line is a few seconds on the 3080, and cached lines are
+        instant. Setting a profile active pre-generates Mocha's core quip
+        bank in the background.
+      </p>
+    </section>
+
+    <p class="fine">
+      No samples handy? Synthetic route: describe the voice in ElevenLabs
+      Voice Design (“young Black woman, warm, playful, slightly mischievous,
+      homegirl energy”), export ~1 minute of varied lines, and upload it
+      here as a synthetic/licensed voice. Details in the README.
+    </p>
+  </main>
+  <script src="voice-lab.js"></script>
+</body>
+</html>

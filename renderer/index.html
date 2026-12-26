@@ -1,0 +1,81 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta http-equiv="Content-Security-Policy"
+        content="default-src 'self'; media-src 'self' file:; img-src 'self' file: data:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self' https://api.open-meteo.com" />
+  <title>Mocha</title>
+  <link rel="stylesheet" href="styles.css" />
+  <link rel="stylesheet" href="music.css" />
+  <link rel="stylesheet" href="gremlin.css" />
+  <link rel="stylesheet" href="weather-window.css" />
+</head>
+<body>
+  <div id="app" class="size-M">
+    <!-- Speech bubble -->
+    <section id="bubble" aria-live="polite">
+      <header id="bubble-header" title="Drag to move Mocha">
+        <span class="sparkle">✦</span>
+        <span id="bubble-title">Mocha</span>
+        <span id="state-dot" title="idle"></span>
+        <span id="activity-label" title="Mocha activity status">Disconnected</span>
+        <span id="unread-badge" hidden title="Unread replies">0</span>
+        <span class="sparkle">✦</span>
+        <button id="eye-toggle" type="button" aria-pressed="true"
+          title="Screen-aware comments: ON — click to turn off (Ctrl+Shift+E)">
+          <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M2 12s3.5-6.5 10-6.5S22 12 22 12s-3.5 6.5-10 6.5S2 12 2 12z"/>
+            <circle cx="12" cy="12" r="3"/>
+            <line class="eye-slash" x1="4" y1="20" x2="20" y2="4"/>
+          </svg>
+          <span id="eye-dot"></span>
+        </button>
+      </header>
+      <div id="message">…</div>
+      <div id="attachment-chip" hidden>
+        <img id="attachment-thumb" alt="" />
+        <span id="attachment-name"></span>
+        <button id="attachment-remove" type="button" title="Remove image">✕</button>
+      </div>
+      <div id="status-line"></div>
+      <div id="composer">
+        <textarea id="prompt" rows="2"
+          placeholder="Talk to me, Coffee… (Enter to send)"></textarea>
+        <div id="composer-actions">
+          <button id="open-muse" type="button" title="Open Muse in your browser">Open Muse</button>
+          <button id="tasks-toggle" type="button" title="Mini task center: queued prompts and recent replies" aria-expanded="false">Tasks</button>
+          <button id="mic" type="button" title="Voice draft — speak, review the text, then send">🎙</button>
+          <button id="send" type="button">Send ✦</button>
+        </div>
+      </div>
+      <div id="task-center" hidden>
+        <div id="task-center-title">Task center</div>
+        <ul id="task-list"></ul>
+        <div id="task-empty">Nothing queued. Ask me something, Coffee.</div>
+      </div>
+      <div id="music-panel" hidden></div>
+      <div id="drop-hint" hidden>Drop image on Mocha ✦</div>
+      <div id="bubble-tail"></div>
+      <div id="capture-cue" hidden>✦ peek ✦</div>
+    </section>
+
+    <!-- Character -->
+    <section id="stage" title="Drag to move · click for a quip · right-click for menu">
+      <div id="zzz" hidden>Z<span>z</span><span>z</span></div>
+      <div id="stage-badge" hidden title="Unread replies">0</div>
+      <img id="still" alt="Mocha" draggable="false" />
+      <video id="video-a" class="clip active" muted loop autoplay playsinline></video>
+      <video id="video-b" class="clip" muted loop autoplay playsinline></video>
+    </section>
+  </div>
+  <script src="music.js"></script>
+  <script src="gremlin.js"></script>
+  <script src="voice.js"></script>
+  <script src="weather-window.js"></script>
+  <script src="voice-local.js"></script>
+  <script src="brain-local.js"></script>
+  <script src="image-gen.js"></script>
+  <script src="game-commentary.js"></script>
+  <script src="renderer.js"></script>
+</body>
+</html>

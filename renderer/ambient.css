@@ -1,0 +1,134 @@
+* { margin: 0; padding: 0; box-sizing: border-box; }
+html, body { width: 100%; height: 100%; overflow: hidden; background: #000; cursor: none; }
+body.show-cursor { cursor: default; }
+
+#stage { position: fixed; inset: 0; background: #000; }
+
+.layer {
+  position: absolute; inset: -3%;
+  opacity: 0;
+  transition: opacity 2.4s ease-in-out;
+  will-change: opacity, transform;
+}
+.layer.visible { opacity: 1; }
+.layer img, .layer video {
+  width: 100%; height: 100%;
+  object-fit: cover;
+  display: block;
+  /* slow breathing + ken burns; JS adds micro-drift on the layer itself */
+  animation: breathe 26s ease-in-out infinite alternate;
+}
+.layer.kb-left img, .layer.kb-left video { animation-name: kbLeft; animation-duration: 70s; }
+.layer.kb-right img, .layer.kb-right video { animation-name: kbRight; animation-duration: 70s; }
+.layer.kb-zoom img, .layer.kb-zoom video { animation-name: kbZoom; animation-duration: 80s; }
+
+@keyframes breathe {
+  from { transform: scale(1.015); }
+  to   { transform: scale(1.045); }
+}
+@keyframes kbLeft {
+  from { transform: scale(1.08) translateX(1.2%); }
+  to   { transform: scale(1.08) translateX(-1.2%); }
+}
+@keyframes kbRight {
+  from { transform: scale(1.08) translateX(-1.2%); }
+  to   { transform: scale(1.08) translateX(1.2%); }
+}
+@keyframes kbZoom {
+  from { transform: scale(1.02); }
+  to   { transform: scale(1.10); }
+}
+
+/* sparkle drift overlay */
+#stage::after {
+  content: "";
+  position: absolute; inset: 0;
+  pointer-events: none;
+  background-image:
+    radial-gradient(2px 2px at 12% 22%, rgba(255,214,235,.55), transparent 60%),
+    radial-gradient(1.6px 1.6px at 78% 16%, rgba(214,225,255,.5), transparent 60%),
+    radial-gradient(2.2px 2.2px at 64% 74%, rgba(255,214,235,.45), transparent 60%),
+    radial-gradient(1.5px 1.5px at 30% 82%, rgba(255,240,214,.5), transparent 60%),
+    radial-gradient(1.8px 1.8px at 88% 58%, rgba(230,214,255,.45), transparent 60%);
+  animation: sparkleDrift 46s ease-in-out infinite alternate;
+}
+@keyframes sparkleDrift {
+  from { transform: translateY(0); opacity: .55; }
+  to   { transform: translateY(-18px); opacity: 1; }
+}
+
+#rain {
+  position: absolute; inset: 0; pointer-events: none; opacity: 0;
+  transition: opacity 3s ease;
+  background-image: repeating-linear-gradient(
+    105deg, transparent 0 46px, rgba(190,215,255,.16) 46px 47px, transparent 47px 92px);
+  background-size: 220px 220px;
+  animation: rainFall 0.9s linear infinite;
+}
+#rain.on { opacity: 1; }
+@keyframes rainFall {
+  from { background-position: 0 -220px; }
+  to   { background-position: -60px 0; }
+}
+
+#warmth {
+  position: absolute; inset: 0; pointer-events: none;
+  background: radial-gradient(ellipse at center, rgba(255,150,80,.20), rgba(120,40,90,.28));
+  mix-blend-mode: overlay;
+  opacity: 0; transition: opacity 4s ease;
+}
+#dim {
+  position: absolute; inset: 0; pointer-events: none;
+  background: #05030d; opacity: 0; transition: opacity 4s ease;
+}
+#vignette {
+  position: absolute; inset: 0; pointer-events: none;
+  background: radial-gradient(ellipse at center, transparent 58%, rgba(0,0,0,.42) 100%);
+}
+
+#clock {
+  position: absolute; right: 3.2vw; bottom: 4.5vh;
+  font-family: "Segoe UI", system-ui, sans-serif;
+  font-size: clamp(28px, 3.4vw, 64px); font-weight: 200; letter-spacing: .04em;
+  color: rgba(255,240,248,.82);
+  text-shadow: 0 2px 22px rgba(0,0,0,.55);
+  pointer-events: none;
+}
+#sceneName {
+  position: absolute; left: 3.2vw; bottom: 4.5vh;
+  font-family: "Segoe UI", system-ui, sans-serif;
+  font-size: clamp(15px, 1.5vw, 26px); font-weight: 300; letter-spacing: .14em;
+  text-transform: uppercase;
+  color: rgba(255,240,248,.75);
+  text-shadow: 0 2px 18px rgba(0,0,0,.6);
+  opacity: 0; transition: opacity 1.6s ease;
+  pointer-events: none;
+}
+#sceneName.show { opacity: 1; }
+
+#hint {
+  position: absolute; left: 50%; bottom: 3.4vh; transform: translateX(-50%);
+  font-family: "Segoe UI", system-ui, sans-serif;
+  font-size: clamp(13px, 1.15vw, 20px); font-weight: 300; letter-spacing: .06em;
+  color: rgba(255,240,248,.85);
+  background: rgba(20,8,28,.38);
+  padding: .55em 1.2em; border-radius: 999px;
+  backdrop-filter: blur(8px);
+  opacity: 0; transition: opacity 1.2s ease;
+  pointer-events: none; white-space: nowrap;
+}
+#hint.show { opacity: 1; }
+
+#blackout {
+  position: absolute; inset: 0; background: #000;
+  opacity: 0; pointer-events: none;
+  transition: opacity 14s ease-in-out;
+}
+#blackout.on { opacity: 1; }
+
+#particles {
+  position: absolute; inset: 0; width: 100%; height: 100%;
+  pointer-events: none;
+}
+
+#rain { display: none; } /* v4: superseded by weather-window canvas droplets */

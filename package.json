@@ -1,0 +1,62 @@
+{
+  "author": "Coffee & Mocha",
+  "description": "Mocha as a floating always-on-top desktop companion for Windows: speech-bubble prompts, fullscreen ambient + GPU live wallpaper, music-reactive dancing, Animation Studio (local ComfyUI Wan/LTX renders, overnight queue, hero startup), AFK + music super-idle with idle mood profiles, local Piper voice + whisper dictation + Hey Mocha wake word, Voice Lab XTTS cloned voice (consented profiles), local Ollama brain, face tracking, local image generation, playful game commentary, desktop gremlin behaviors, Privacy Dashboard + master sensor pause, gaming performance mode, Do Not Disturb, clean close/open with full process-tree teardown.",
+  "devDependencies": {
+    "electron": "^33.2.0",
+    "electron-builder": "^25.1.8",
+    "@electron/packager": "^18.3.6"
+  },
+  "license": "MIT",
+  "main": "main.js",
+  "name": "mocha-desktop",
+  "scripts": {
+    "start": "electron .",
+    "fetch-assets": "node scripts/fetch-assets.js",
+    "dist:win": "electron-builder --win nsis portable --publish never",
+    "package:win": "electron-packager . MochaDesktop --platform=win32 --arch=x64 --out=dist --overwrite --prune=true --asar.unpackDir=\"{assets,helpers,workflows}\" --ignore=\"^/(dist|assets-pack|INTEGRATION-.*\\.md)($|/)\""
+  },
+  "version": "5.4.0",
+  "dependencies": {
+    "electron-updater": "^6.3.9"
+  },
+  "build": {
+    "appId": "com.coffee.mocha-desktop",
+    "productName": "MochaDesktop",
+    "files": [
+      "main.js",
+      "preload.js",
+      "ambient.html",
+      "config.json",
+      "renderer/**",
+      "modules/**",
+      "helpers/**",
+      "workflows/**",
+      "assets/**",
+      "package.json"
+    ],
+    "asarUnpack": [
+      "assets/**",
+      "helpers/**",
+      "workflows/**"
+    ],
+    "win": {
+      "target": [
+        "nsis",
+        "portable"
+      ],
+      "signAndEditExecutable": false
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true
+    },
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "javahmc",
+        "repo": "mocha-desktop"
+      }
+    ]
+  }
+}

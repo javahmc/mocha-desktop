@@ -1,0 +1,184 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta http-equiv="Content-Security-Policy"
+        content="default-src 'self'; media-src 'self' file: blob:; img-src 'self' file: data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self'" />
+  <title>Mocha Animation Studio</title>
+  <link rel="stylesheet" href="studio.css" />
+</head>
+<body>
+  <main>
+    <header class="studio-head">
+      <div>
+        <h1>✦ Mocha Animation Studio ✦</h1>
+        <p class="lede">
+          Render new Mocha animations locally on your 3080 with ComfyUI —
+          queue them, let them cook overnight, approve the cute ones, and
+          assign them to her desktop states. Nothing leaves this PC.
+        </p>
+      </div>
+      <div class="head-actions">
+        <span id="conn-pill" class="pill pill-unknown" role="status">Checking ComfyUI…</span>
+        <div class="row tight">
+          <button id="detect-btn" type="button" class="ghost">Re-check</button>
+          <button id="open-folder-btn" type="button" class="ghost">Open renders folder</button>
+        </div>
+        <div id="conn-detail" class="fine"></div>
+      </div>
+    </header>
+
+    <section id="guide-card" class="card guide" hidden>
+      <h2>☕ One-time setup — ComfyUI isn't connected yet</h2>
+      <p class="fine guide-sub">
+        The studio needs a local ComfyUI with the Wan 2.2 / LTX video models.
+        Follow this once, then hit <strong>Re-check</strong> above:
+      </p>
+      <pre id="guide-text" class="guide-text"></pre>
+      <div id="missing-wrap" hidden>
+        <p class="fine"><strong>Still missing:</strong></p>
+        <ul id="missing-list" class="missing-list"></ul>
+      </div>
+    </section>
+
+    <div class="grid">
+      <div class="col">
+        <section class="card">
+          <h2>New animation</h2>
+
+          <label for="prompt">Prompt — what is Mocha doing?</label>
+          <textarea id="prompt" rows="4"
+            placeholder="e.g. Mocha stretches, yawns, then perks up with a mischievous grin and a little bounce, steam curling from her coffee cup"></textarea>
+
+          <label for="negative">Negative prompt</label>
+          <textarea id="negative" rows="2">blurry, low quality, distorted hands, extra fingers, warped face, morphing features, flickering, jittery motion, text, watermark, logo, duplicate character, changing outfit, changing hairstyle</textarea>
+
+          <div class="field-grid">
+            <div>
+              <label for="state-select">Desktop state</label>
+              <select id="state-select"></select>
+            </div>
+            <div>
+              <label for="backend-select">Backend</label>
+              <select id="backend-select">
+                <option value="wan">Wan 2.2 — quality</option>
+                <option value="ltx">LTX — fast</option>
+              </select>
+            </div>
+            <div>
+              <label for="preset-select">Preset</label>
+              <select id="preset-select"></select>
+            </div>
+            <div>
+              <label for="seed">Seed <span class="optional">(optional)</span></label>
+              <input id="seed" type="number" min="0" step="1" placeholder="random" />
+            </div>
+          </div>
+
+          <label>Reference image</label>
+          <p class="fine ref-note">
+            🔒 Default: Mocha's locked reference art — same face, locs, and
+            proportions in every render. Pick a different reference only if
+            you want a one-off look.
+          </p>
+          <div class="row tight">
+            <button id="pick-reference-btn" type="button" class="ghost">Pick reference…</button>
+            <button id="clear-reference-btn" type="button" class="ghost" hidden>Use locked art</button>
+            <span id="reference-name" class="fine inline">Locked Mocha art</span>
+          </div>
+
+          <label class="check">
+            <input id="key-background" type="checkbox" checked />
+            <span>
+              <strong>Key background</strong> — render on a flat key colour so
+              Mocha can be cut out transparent for the desktop.
+              <span class="fine inline">(Turns off automatically for the startup hero — that one plays full-frame.)</span>
+            </span>
+          </label>
+
+          <div class="row">
+            <button id="enqueue-btn" type="button" class="primary">＋ Queue animation</button>
+          </div>
+          <p class="fine">
+            Queuing is instant — rendering happens in the background (or
+            overnight, below). You can queue a whole batch and walk away.
+          </p>
+        </section>
+
+        <section class="card">
+          <h2>🌙 Overnight mode</h2>
+          <p class="fine">
+            Renders while you're AFK so the 3080 isn't fighting your games.
+            The queue only runs after the start hour <em>and</em> once you've
+            been idle a while — it pauses the moment you're active or gaming
+            again, and picks back up when you step away.
+          </p>
+
+          <label class="check">
+            <input id="overnight-enabled" type="checkbox" />
+            <span><strong>Enable overnight rendering</strong></span>
+          </label>
+          <div id="overnight-active" class="fine" hidden></div>
+
+          <div class="field-grid two">
+            <div>
+              <label for="overnight-hour">Start hour <span class="optional">(24h)</span></label>
+              <input id="overnight-hour" type="number" min="0" max="23" step="1" value="23" />
+            </div>
+            <div>
+              <label for="overnight-idle">Idle minutes before rendering</label>
+              <input id="overnight-idle" type="number" min="1" max="240" step="1" value="15" />
+            </div>
+          </div>
+
+          <div class="row">
+            <button id="save-overnight-btn" type="button">Save overnight settings</button>
+          </div>
+
+          <hr class="sep" />
+          <div class="row tight">
+            <button id="run-now-btn" type="button" class="primary">▶ Run queue now</button>
+            <button id="pause-btn" type="button" class="ghost">Pause</button>
+            <button id="resume-btn" type="button" class="ghost">Resume</button>
+          </div>
+          <p class="fine">“Run now” ignores the overnight window — full send, right now.</p>
+
+          <hr class="sep" />
+          <div class="row tight">
+            <button id="preset-pack-btn" type="button">✦ Queue overnight preset pack</button>
+          </div>
+          <p class="fine">
+            One click queues Mocha's core set: startup hero, coffee run, drag,
+            dance, sleepy, pool, and driving. Perfect first overnight batch.
+          </p>
+        </section>
+      </div>
+
+      <div class="col">
+        <section class="card">
+          <h2>Render queue</h2>
+          <div id="queue-list"></div>
+        </section>
+
+        <section class="card">
+          <h2>Currently assigned</h2>
+          <p class="fine">Which clip each desktop state is using right now.</p>
+          <div id="assignments-list"></div>
+        </section>
+      </div>
+    </div>
+
+    <section class="card">
+      <h2>Render history</h2>
+      <p class="fine">
+        Hover or click a clip to preview it. Approve the keepers, reject the
+        cursed ones, and assign a clip to a state to put it on your desktop.
+      </p>
+      <div id="history-list" class="gallery"></div>
+    </section>
+  </main>
+
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+  <script src="studio.js"></script>
+</body>
+</html>

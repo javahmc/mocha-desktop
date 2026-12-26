@@ -1,0 +1,24 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta http-equiv="Content-Security-Policy"
+        content="default-src 'self'; media-src 'self' file: blob:; img-src 'self' file: data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self'" />
+  <title>Mocha</title>
+  <link rel="stylesheet" href="hero.css" />
+</head>
+<body>
+  <div id="stage" role="button" aria-label="Mocha startup — click or press Esc to skip" tabindex="0">
+    <div id="backdrop"></div>
+    <video id="hero-video" playsinline preload="auto"></video>
+    <canvas id="particles"></canvas>
+    <div id="vignette"></div>
+    <div id="title-wrap">
+      <div id="greeting"></div>
+      <h1 id="title">Mocha ☕️</h1>
+    </div>
+    <div id="skip-hint">click / Esc to skip</div>
+  </div>
+  <script src="hero.js"></script>
+</body>
+</html>

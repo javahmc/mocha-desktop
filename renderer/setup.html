@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Mocha bridge setup</title>
+  <link rel="stylesheet" href="setup.css" />
+</head>
+<body>
+  <main>
+    <h1>✦ Mocha bridge setup ✦</h1>
+    <p class="lede">
+      One-time setup, Coffee. After this, prompts from my speech bubble run
+      <strong>silently in the background</strong> — no browser popping open,
+      no pasting. You only do this once; my sign-in is remembered.
+    </p>
+
+    <ol>
+      <li>
+        <label for="space-url">Paste the <strong>Mocha Desktop Avatar</strong> space URL:</label>
+        <input id="space-url" type="url" placeholder="https://…" spellcheck="false" />
+        <button id="save" type="button">Save &amp; open sign-in</button>
+      </li>
+      <li>
+        A window opens with the space. <strong>Sign into Muse there</strong>
+        if it asks. When you can see the space with my speech bubble,
+        just <strong>close that window</strong> — closing only hides it,
+        the bridge keeps running in the background.
+      </li>
+      <li>
+        Come back here and check the status. Green = we're live. Then close
+        this setup window and talk to desktop-me like normal.
+      </li>
+    </ol>
+
+    <div id="status">Checking bridge…</div>
+    <div class="row">
+      <button id="signin" type="button">Open sign-in window again</button>
+      <button id="check" type="button">Check status</button>
+    </div>
+    <p class="fine">
+      If Muse's page layout ever changes and silent submit stops working,
+      tray menu → “Show bridge window (debug)” shows exactly what the
+      bridge sees. Clipboard copy remains as a manual fallback — never the
+      default.
+    </p>
+  </main>
+  <script src="setup.js"></script>
+</body>
+</html>

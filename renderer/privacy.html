@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta http-equiv="Content-Security-Policy"
+  content="default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'" />
+<title>Mocha Privacy Dashboard</title>
+<link rel="stylesheet" href="privacy.css" />
+</head>
+<body>
+<main>
+  <header>
+    <h1>✦ Mocha Privacy Dashboard ✦</h1>
+    <p class="lede">Every sensor, every toggle, one screen. Plain language,
+    live status, changes apply immediately. If it's off here, it's off.</p>
+    <div class="master card" id="master-card">
+      <div>
+        <strong>Pause ALL sensors</strong>
+        <p class="fine">Mic, webcam, screenshots, music listening, game capture —
+        everything stops until you unpause. Prompts you type still work.</p>
+      </div>
+      <button id="master-toggle" type="button" class="toggle">…</button>
+    </div>
+    <div class="row">
+      <span id="dnd-pill" class="pill">Do Not Disturb: …</span>
+      <span id="perf-pill" class="pill">Gaming mode: …</span>
+      <button id="refresh" type="button" class="ghost">Refresh</button>
+    </div>
+  </header>
+  <section id="sensors"></section>
+  <section class="card">
+    <h2>Local vs cloud — where things go</h2>
+    <div id="routing"></div>
+  </section>
+  <section class="card">
+    <h2>Local processes</h2>
+    <div id="processes"></div>
+    <p class="fine">Ollama and ComfyUI are yours — Mocha never kills them.
+    Quit Mocha only terminates processes she herself spawned.</p>
+  </section>
+  <section class="card">
+    <h2>Data on this PC</h2>
+    <div id="storage"></div>
+  </section>
+  <section class="card">
+    <h2>Do Not Disturb</h2>
+    <div id="dnd"></div>
+  </section>
+</main>
+<script src="privacy.js"></script>
+</body>
+</html>

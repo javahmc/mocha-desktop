@@ -1,0 +1,120 @@
+/*
+ * Mocha Desktop v5 — GPU live wallpaper + face-track indicator styles.
+ * Load AFTER ambient.css (and weather-window.css) in renderer/ambient.html.
+ * Also load in the pet window if the face toggle/indicator mounts there.
+ *
+ * Layer order inside #stage (ambient):
+ *   .layer (v3 img/video fallback)  z auto
+ *   .mwgl-canvas (this file)        z 2   <- covers fallback when healthy
+ *   #particles (v3 2D canvas)       z 3   (coordinator may hide it when
+ *                                          GL particles run; see doc)
+ *   .mw-root (weather-window)       z 4-ish (its own css)
+ *   #warmth/#dim/#vignette          above all art, as before
+ *   #clock/#sceneName/#hint         top
+ *   .mface-indicator                top, always visible while camera on
+ */
+
+.mwgl-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+  pointer-events: none;
+  z-index: 2;
+  opacity: 0;
+  transition: opacity 1.6s ease;
+  background: #000;
+}
+/* First texture uploaded: fade in over the fallback art. */
+.mwgl-canvas.mwgl-on { opacity: 1; }
+/* WebGL failed / context lost: vanish instantly, fallback shows. */
+.mwgl-canvas.mwgl-failed { opacity: 0 !important; transition: none; }
+
+/* When GL is healthy the v3 2D particle canvas would double-draw
+   particles; coordinator adds this class to #stage on init success
+   (or leaves both on for extra sparkle — dealer's choice). */
+#stage.mwgl-active #particles { display: none; }
+
+/* Behind-icons (WorkerW) mode: the ambient window becomes the desktop
+   wallpaper. No cursor hiding, no hint pill — icons live above us. */
+body.mwgl-behind-icons { cursor: default; }
+body.mwgl-behind-icons #hint,
+body.mwgl-behind-icons #sceneName { display: none; }
+
+/* ---- face-track indicator + toggle (renderer/face-track.js) ---- */
+/* The indicator is a privacy surface: while the camera is on it must
+   be impossible to miss and impossible to click through-hide. JS also
+   sets inline positioning as a fallback if this file is not loaded. */
+.mface-indicator {
+  position: fixed;
+  top: 14px;
+  left: 14px;
+  z-index: 9999;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px 6px 10px;
+  border-radius: 999px;
+  font-family: "Segoe UI", system-ui, sans-serif;
+  font-size: 12.5px;
+  font-weight: 600;
+  letter-spacing: .02em;
+  color: #fff5fa;
+  background: rgba(46, 10, 34, .72);
+  border: 1px solid rgba(255, 170, 210, .45);
+  backdrop-filter: blur(8px);
+  pointer-events: none;
+  user-select: none;
+}
+.mface-indicator[hidden] { display: none; }
+.mface-indicator .mface-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: #ff4d6d;
+  box-shadow: 0 0 8px rgba(255, 77, 109, .9);
+  animation: mfacePulse 1.6s ease-in-out infinite;
+}
+.mface-indicator.mface-searching .mface-dot { background: #ffb84d; box-shadow: 0 0 8px rgba(255, 184, 77, .9); }
+@keyframes mfacePulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: .45; transform: scale(.8); }
+}
+
+.mface-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 170, 210, .4);
+  background: rgba(46, 10, 34, .55);
+  color: #fff5fa;
+  font-family: "Segoe UI", system-ui, sans-serif;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.mface-toggle:hover { background: rgba(80, 20, 58, .65); }
+.mface-toggle[aria-pressed="true"] {
+  background: rgba(150, 30, 80, .75);
+  border-color: rgba(255, 120, 170, .8);
+}
+.mface-toggle:disabled { opacity: .55; cursor: wait; }
+.mface-progress { font-weight: 400; opacity: .85; }
+
+/* Ambient expression-mirroring hooks (bindAmbient in face-track.js
+   sets these classes + --face-* vars on #stage). Subtle on purpose:
+   the GL shader does the real work via setFace(). */
+#stage {
+  --face-yaw: 0;
+  --face-pitch: 0;
+  --face-lean: 0;
+  --face-smile: 0;
+}
+#stage.mface-lean-in #vignette {
+  background: radial-gradient(ellipse at center,
+    transparent 52%, rgba(60, 10, 45, .38) 100%);
+}
+#stage.mface-smiling #warmth { filter: saturate(1.25); }

@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Mocha Ambient</title>
+<link rel="stylesheet" href="ambient.css">
+<link rel="stylesheet" href="weather-window.css">
+<link rel="stylesheet" href="wallpaper-gl.css">
+</head>
+<body>
+  <div id="stage">
+    <div class="layer" id="layerA"></div>
+    <div class="layer" id="layerB"></div>
+    <canvas id="particles"></canvas>
+    <div id="rain"></div>
+    <div id="warmth"></div>
+    <div id="dim"></div>
+    <div id="vignette"></div>
+    <div id="clock" hidden></div>
+    <div id="sceneName"></div>
+    <div id="hint">← → scenes &nbsp;·&nbsp; R random &nbsp;·&nbsp; T sleep timer &nbsp;·&nbsp; C clock &nbsp;·&nbsp; A audio &nbsp;·&nbsp; P particles &nbsp;·&nbsp; G GPU wallpaper &nbsp;·&nbsp; F face tracking &nbsp;·&nbsp; Esc / click center to exit</div>
+    <div id="blackout"></div>
+  </div>
+  <script src="weather-window.js"></script>
+  <script src="wallpaper-gl.js"></script>
+  <script src="face-track.js"></script>
+<script src="ambient.js"></script>
+</body>
+</html>

@@ -1,0 +1,230 @@
+/*
+ * Mocha Desktop v4 — music-reactive dancing styles (renderer/music.css)
+ * Load AFTER styles.css. Palette: pink / lavender / baby blue / silver /
+ * caramel on espresso text, matching Mocha's Y2K identity.
+ *
+ * The dance transform itself is driven per-frame from music.js (spring
+ * physics on the beat); this file owns the glow, confetti, and the
+ * fallback control panel. CSS variables set by music.js on the container:
+ *   --dance-amp   current bounce amplitude in px (0 when idle)
+ *   --dance-glow  0..1 beat glow strength, decays after each beat
+ */
+
+/* ---------- dance host (the #stage) ---------- */
+
+.mocha-music-host {
+  /* #stage is already position:relative; this keeps the module correct if
+     the coordinator ever points it at a different container. */
+  position: relative;
+  --dance-amp: 0px;
+  --dance-glow: 0;
+}
+
+.mocha-music-host.mocha-dancing {
+  will-change: transform;
+  /* Squash/stretch should pivot at her feet, not her middle. */
+  transform-origin: 50% 92%;
+}
+
+/* Soft pink/lavender halo behind her that pulses with --dance-glow.
+   Sits under the clips (z-index 0/1 in styles.css) and never eats clicks. */
+.mocha-music-host.mocha-dancing::after {
+  content: '';
+  position: absolute;
+  inset: 12% 6% 2% 6%;
+  z-index: 0;
+  border-radius: 50%;
+  pointer-events: none;
+  background:
+    radial-gradient(ellipse at 50% 62%,
+      rgba(249, 168, 212, 0.55) 0%,
+      rgba(196, 181, 253, 0.38) 42%,
+      rgba(147, 197, 253, 0.16) 66%,
+      rgba(147, 197, 253, 0) 78%);
+  opacity: calc(var(--dance-glow) * 0.9);
+  transform: scale(calc(1 + var(--dance-glow) * 0.07));
+}
+
+/* ---------- drop confetti (built-in burst) ---------- */
+
+.mocha-confetti-piece {
+  position: absolute;
+  left: 50%;
+  top: 38%;
+  width: 7px;
+  height: 11px;
+  margin: -5px 0 0 -3px;
+  border-radius: 2px;
+  z-index: 4;
+  pointer-events: none;
+  opacity: 0;
+  animation: mocha-confetti-pop var(--cd, 1300ms) cubic-bezier(0.17, 0.67, 0.35, 1) forwards;
+}
+
+.mocha-confetti-piece.round {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+}
+
+@keyframes mocha-confetti-pop {
+  0% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) rotate(0deg) scale(1);
+  }
+  55% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+    transform:
+      translate3d(var(--cx, 0px), calc(var(--cy, 0px) + 130px), 0)
+      rotate(var(--cr, 360deg))
+      scale(0.7);
+  }
+}
+
+/* ---------- fallback control panel ----------
+   Rendered by music.js into the coordinator-provided #music-panel element
+   inside the speech bubble. Hidden until toggled (tray / Ctrl+Shift+D). */
+
+.mocha-music-panel {
+  margin-top: 8px;
+  padding: 9px 10px 8px;
+  border: 1.5px solid #e9d5ff;
+  border-radius: 14px;
+  background: linear-gradient(180deg, rgba(255, 241, 248, 0.96), rgba(237, 233, 255, 0.96));
+  color: #4a2b3f;
+  font-size: 12px;
+  line-height: 1.35;
+  box-shadow: 0 4px 14px rgba(147, 51, 234, 0.12);
+}
+
+.mocha-music-panel[hidden] {
+  display: none;
+}
+
+.mmp-title {
+  font-weight: 800;
+  letter-spacing: 0.02em;
+  color: #7e3a63;
+  margin-bottom: 7px;
+}
+
+.mmp-title span {
+  color: #ec4899;
+}
+
+.mmp-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 7px;
+}
+
+.mmp-sources {
+  flex-wrap: wrap;
+}
+
+.mmp-sources button,
+.mmp-tap {
+  appearance: none;
+  border: 1.5px solid #d8b4fe;
+  border-radius: 999px;
+  background: #ffffff;
+  color: #6d28d9;
+  font: inherit;
+  font-weight: 700;
+  padding: 3px 10px;
+  cursor: pointer;
+  transition: transform 0.12s ease, background 0.12s ease, color 0.12s ease;
+}
+
+.mmp-sources button:hover,
+.mmp-tap:hover {
+  background: #fdf2f8;
+}
+
+.mmp-sources button:active,
+.mmp-tap:active {
+  transform: scale(0.94);
+}
+
+.mmp-sources button.active {
+  background: linear-gradient(180deg, #f9a8d4, #f472b6);
+  border-color: #ec4899;
+  color: #ffffff;
+  box-shadow: 0 2px 8px rgba(236, 72, 153, 0.35);
+}
+
+.mmp-slider span {
+  flex: 0 0 74px;
+  font-weight: 700;
+  color: #7e3a63;
+}
+
+.mmp-slider input[type='range'] {
+  flex: 1;
+  min-width: 0;
+  accent-color: #ec4899;
+  cursor: pointer;
+}
+
+.mmp-slider output {
+  flex: 0 0 52px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  font-weight: 700;
+  color: #4a2b3f;
+}
+
+.mmp-tap {
+  flex: 0 0 auto;
+  border-color: #93c5fd;
+  color: #2563eb;
+  padding: 3px 12px;
+}
+
+.mmp-status {
+  font-weight: 700;
+  color: #6d28d9;
+  min-height: 1.2em;
+}
+
+.mmp-note {
+  margin-top: 2px;
+  font-size: 11px;
+  color: #8a6d7f;
+}
+
+/* ---------- reduced motion ----------
+   music.js also scales amplitude down; CSS kills the glow pulse and
+   confetti travel so nothing strobes for motion-sensitive setups. */
+
+@media (prefers-reduced-motion: reduce) {
+  .mocha-music-host.mocha-dancing::after {
+    opacity: 0.25;
+    transform: none;
+  }
+
+  .mocha-confetti-piece {
+    animation-duration: 1ms;
+  }
+
+  .mmp-sources button,
+  .mmp-tap {
+    transition: none;
+  }
+}
+
+/* v5.4 BPM tier CSS variants (until Studio renders replace slow/fast):
+ * slow = wider lazy glow, fast = tighter hotter halo. Motion amplitude
+ * itself is scaled per-tier in music.js renderDance. */
+.mocha-music-host.dance-tier-slow.mocha-dancing::after {
+  inset: 8% 2% 0 2%;
+  filter: hue-rotate(-12deg);
+}
+.mocha-music-host.dance-tier-fast.mocha-dancing::after {
+  inset: 16% 10% 4% 10%;
+  filter: saturate(1.5) hue-rotate(10deg);
+}

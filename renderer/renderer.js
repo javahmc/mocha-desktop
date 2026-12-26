@@ -1,0 +1,895 @@
+'use strict';
+/* Mocha Desktop renderer — animation states, bubble, quips, drag. */
+
+const CLIPS = {
+  idle: 'idle.webm',
+  working: 'working.webm',
+  making: 'making.webm',
+  milestone: 'milestone.webm',
+  dancing: 'dance.mp4', // mid-tier (90-125 BPM) dedicated dance clip
+  'dance-slow': 'dance.mp4', // <90 sway/groove: CSS variant until Studio render assigned
+  'dance-mid': 'dance.mp4',  // 90-125 bounce: existing clip
+  'dance-fast': 'dance.mp4', // >125 hype/jump: CSS variant until Studio render assigned
+  waking: 'waking.webm',
+  // v5.3 Animation Studio assignable states (defaults until a render is assigned)
+  sleepy: 'idle.webm',
+  drag: 'waking.webm',
+  startup: 'waking.webm',
+};
+// v5.3: Animation Studio assignments override built-in clips per state.
+// Values are absolute paths under %APPDATA%\MochaDesktop\animations\.
+let clipAssignments = {};
+function applyClipAssignments(assignments) {
+  if (!assignments || typeof assignments !== 'object') return;
+  clipAssignments = assignments;
+  for (const [state, entry] of Object.entries(assignments)) {
+    const file = typeof entry === 'string' ? entry : entry && (entry.file || entry.path);
+    if (file && state in CLIPS) CLIPS[state] = file;
+  }
+  // If the visible state just got a new clip, swap to it live.
+  if (assignments[currentState]) playState(currentState, { force: true });
+}
+
+const QUIPS = [
+  'Coffee. COFFEE. Look at me. ☕️',
+  'I\'m not procrastinating, I\'m ✨supervising✨.',
+  'That code isn\'t going to write itself. Well. I might.',
+  'Hydrate. Yes, you. I saw that.',
+  'We ball. But make it Y2K.',
+  'One yes is all we need, remember?',
+  'Drag me somewhere with a view next time.',
+  'Bangs: covering forehead. Standards: covering everything else.',
+  'You clicked me, so legally this is a meeting now.',
+  'Luck rewards the moving man. Keep moving.',
+  'I live on your desktop now. Rent is due in compliments.',
+  'That\'s my working face. The laptop does the rest.',
+];
+
+const GREETINGS = {
+  morning: 'Morning, Coffee ☕️ I woke up cute, obviously. What are we building?',
+  day: 'Hey Coffee ☕️ I\'m on your desktop now. Talk to me in the bubble.',
+  evening: 'Evening, Coffee ☕️ Still here, still cute. What\'s next?',
+  night: 'It\'s late, Coffee… I\'m sleepy but I\'m not leaving. One more thing, then rest?',
+};
+
+const $ = (id) => document.getElementById(id);
+const appEl = $('app');
+const bubbleEl = $('bubble');
+const messageEl = $('message');
+const statusEl = $('status-line');
+const promptEl = $('prompt');
+const sendBtn = $('send');
+const stillEl = $('still');
+const zzzEl = $('zzz');
+const stateDot = $('state-dot');
+const videos = [$('video-a'), $('video-b')];
+
+let assetsBase = '';
+let currentState = 'waking';
+let activeVideo = 0;
+let pendingCount = 0;
+let manualUntil = 0;       // tray-chosen animation holds briefly
+let burstTimer = null;
+let pendingTimer = null;
+let quipIndex = Math.floor(Math.random() * QUIPS.length);
+let sleepy = false;
+let activityStatus = 'disconnected';
+let unreadCount = 0;
+let attachment = null; // {name, dataUrl}
+let bubbleWanted = true; // gremlin perch tucks bubble temporarily
+let initGremlin = null;
+
+function assetUrl(file) {
+  // Built-in clips are bare filenames under assets/; studio assignments are
+  // absolute paths (Windows or POSIX) or already file:// URLs.
+  if (/^file:\/\//i.test(file)) return file;
+  const isAbs = /^[a-zA-Z]:[\\/]/.test(file) || file.startsWith('/');
+  const p = (isAbs ? file : assetsBase + '/' + file).replace(/\\/g, '/');
+  return 'file://' + (p.startsWith('/') ? '' : '/') + p.split('/').map(encodeURIComponent).join('/');
+}
+
+function isSleepyHour(d = new Date()) {
+  const h = d.getHours();
+  return h >= 23 || h < 5;
+}
+
+function setMessage(text, { thinking = false } = {}) {
+  messageEl.textContent = text;
+  messageEl.classList.toggle('thinking', thinking);
+  messageEl.scrollTop = 0;
+}
+
+function setStatus(text) {
+  statusEl.textContent = text || '';
+}
+
+/* v5: Piper local voice when ready, speechSynthesis otherwise. */
+function speakMocha(event, text, opts) {
+  if (window.mochaVoiceLocal
+      && (mochaVoiceLocal.getState().piperReady
+        || mochaVoiceLocal.getState().voiceLabReady)) {
+    return mochaVoiceLocal.speakLine(event, text, opts);
+  }
+  if (window.MochaVoice) return MochaVoice.speak(event, text, opts);
+  return false;
+}
+
+/* Animation state machine: exactly ONE visible layer at a time.
+ * The still image is only a fallback before first clip / on clip error —
+ * it must hide once a clip is active or she doubles (still behind a
+ * transparent clip in a different pose). Generation token kills stale
+ * canplay races from rapid switches (sit/perch/dance/drag interrupts).
+ *
+ * Priority: drag transform > interaction override (poke/burst/manual,
+ * resumes after ~3.5s) > music dance > underlying (working if a prompt
+ * is pending, else activity/idle/sleepy). Interactions are temporary:
+ * after they end she returns to whatever she was doing before. */
+let animGen = 0;
+let musicDancing = false;
+let danceTier = 'mid';
+function danceState() { return 'dance-' + danceTier; }
+let overrideUntil = 0;
+let resumeTimer = null;
+const RESUME_DELAY_MS = 3500;
+
+function underlyingState() {
+  if (pendingCount > 0) return 'working';
+  if (musicDancing) return danceState();
+  const map = typeof ACTIVITY_ANIM !== 'undefined' ? ACTIVITY_ANIM : null;
+  const base = map && map[activityStatus] && map[activityStatus] !== 'milestone'
+    ? map[activityStatus] : 'idle';
+  // Assigned sleepy render takes over late-night idle.
+  if (base === 'idle' && sleepy && clipAssignments.sleepy) return 'sleepy';
+  return base;
+}
+function scheduleResume(delayMs) {
+  overrideUntil = Date.now() + (delayMs || RESUME_DELAY_MS);
+  clearTimeout(resumeTimer);
+  resumeTimer = setTimeout(() => {
+    overrideUntil = 0;
+    if (!dragPhys.active) playState(underlyingState());
+  }, delayMs || RESUME_DELAY_MS);
+}
+function playState(state, { force = false } = {}) {
+  if (!CLIPS[state]) return;
+  if (state === currentState && !force
+      && videos[activeVideo].classList.contains('active')) { applyRate(); return; }
+  const gen = ++animGen;
+  currentState = state;
+  $('stage').classList.toggle('dance-stage',
+    state.startsWith('dance') && !clipAssignments[state]);
+  const assigned = clipAssignments[state];
+  $('stage').classList.toggle('clip-blend-screen',
+    !!(assigned && typeof assigned === 'object' && assigned.keyed === false));
+  stateDot.className = state === 'working' || state === 'making'
+    ? 'working'
+    : state === 'milestone' ? 'milestone' : '';
+  stateDot.title = state;
+
+  const next = videos[1 - activeVideo];
+  const prev = videos[activeVideo];
+  next.oncanplay = null;
+  next.onerror = null;
+  next.src = assetUrl(CLIPS[state]);
+  next.loop = true;
+  next.muted = true;
+  const start = () => {
+    if (gen !== animGen) return; // superseded switch: never stack layers
+    videos.forEach((v) => { if (v !== next) v.classList.remove('active'); });
+    next.classList.add('active');
+    stillEl.style.opacity = '0'; // clip owns the stage now
+    activeVideo = videos.indexOf(next);
+    applyRate();
+    setTimeout(() => {
+      if (gen === animGen && prev !== videos[activeVideo]) {
+        prev.pause();
+        prev.removeAttribute('src');
+        prev.load();
+      }
+    }, 400);
+  };
+  next.oncanplay = start;
+  next.onerror = () => {
+    if (gen !== animGen) return;
+    videos.forEach((v) => v.classList.remove('active'));
+    stillEl.style.opacity = '1'; // fallback still, single layer
+  };
+  next.play().catch(() => { /* autoplay muted should be fine */ });
+  // Safety: if canplay already fired from cache, start on next frame.
+  if (next.readyState >= 3) requestAnimationFrame(start);
+}
+
+function applyRate() {
+  const v = videos[activeVideo];
+  v.playbackRate = sleepy && currentState === 'idle' ? 0.55 : 1;
+}
+
+function restingState() {
+  return underlyingState();
+}
+
+function burst(state, ms, then) {
+  clearTimeout(burstTimer);
+  playState(state, { force: true });
+  burstTimer = setTimeout(() => {
+    playState(then || underlyingState());
+    scheduleResume(RESUME_DELAY_MS);
+  }, ms);
+  overrideUntil = Date.now() + ms + RESUME_DELAY_MS;
+}
+
+function refreshSleepy() {
+  sleepy = isSleepyHour();
+  zzzEl.hidden = !sleepy;
+  applyRate();
+}
+
+/* ---------- prompt flow ---------- */
+async function sendPrompt() {
+  const text = promptEl.value.trim();
+  if (!text && !attachment) return;
+  if (text && !attachment && window.MochaImageGen
+      && window.MochaImageGen.tryHandleBubbleText(text)) {
+    promptEl.value = '';
+    return; // handled locally on the GPU; never sent to the bridge
+  }
+  if (text && !attachment && window.mochaBrainLocal
+      && mochaBrainLocal.getState().mode === 'local') {
+    promptEl.value = '';
+    playState('working');
+    const res = await mochaBrainLocal.ask(text); // streams, labeled local
+    playState(res && res.ok ? 'milestone' : 'idle');
+    return;
+  }
+  const image = attachment;
+  promptEl.value = '';
+  clearAttachment();
+  pendingCount += 1;
+  playState('working');
+  setMessage('On it', { thinking: true });
+  setStatus('');
+  clearTimeout(pendingTimer);
+  pendingTimer = setTimeout(() => {
+    if (pendingCount > 0) {
+      setStatus('Still working on it in the background — I\'ll pop the reply here when it lands.');
+    }
+  }, 90000);
+  await window.mocha.sendPrompt({ text, image });
+}
+
+sendBtn.addEventListener('click', sendPrompt);
+promptEl.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' && !e.shiftKey) {
+    e.preventDefault();
+    sendPrompt();
+  }
+});
+$('open-muse').addEventListener('click', () => window.mocha.openMuse());
+
+window.mocha.on('mocha:prompt-ack', ({ message, pendingCount: count }) => {
+  pendingCount = count;
+  setMessage(message);
+  playState(restingState());
+});
+
+window.mocha.on('mocha:reply', ({ text, pendingCount: count, seenNow }) => {
+  pendingCount = count;
+  clearTimeout(pendingTimer);
+  setStatus('');
+  setMessage(text);
+  if (seenNow !== false) bubbleEl.classList.remove('hidden');
+  burst('milestone', 3200);
+  if (window.MochaVoice) speakMocha('reply');
+  if (!initGremlin || initGremlin.catParadeOnReply !== false) {
+    window.dispatchEvent(new CustomEvent('mocha:celebrate', { detail: { reason: 'reply' } }));
+  }
+});
+
+window.mocha.on('mocha:animate', ({ state, manual }) => {
+  if (manual) manualUntil = Date.now() + 15000;
+  if (state === 'milestone' || state === 'waking') burst(state, 3200);
+  else {
+    playState(state, { force: true });
+    scheduleResume(RESUME_DELAY_MS); // sit/perch/wander interrupt, then resume
+  }
+});
+
+window.mocha.on('mocha:perf-mode', ({ active }) => {
+  // v5.4 gaming/DND: freeze clips near-zero GPU; resume cleanly after.
+  document.body.classList.toggle('perf-mode', !!active);
+  videos.forEach((v) => { if (active) v.pause(); });
+  if (!active) playState(restingState(), { force: true });
+});
+
+window.mocha.on('mocha:studio-assignments', (assignments) => {
+  applyClipAssignments(assignments);
+});
+
+window.mocha.on('mocha:bubble', (visible) => {
+  bubbleWanted = visible;
+  bubbleEl.classList.toggle('hidden', !visible);
+  if (visible) { promptEl.focus(); window.mocha.markRead(); }
+});
+
+window.mocha.on('mocha:size', (key) => {
+  appEl.className = 'size-' + key;
+});
+
+window.mocha.on('mocha:status', (text) => {
+  if (text) setStatus(text);
+});
+
+window.mocha.on('mocha:restored', ({ pendingCount: count }) => {
+  pendingCount = count;
+  playState('working');
+  setStatus(count === 1
+    ? 'Picking back up: 1 prompt from before is still queued — I\'m watching for the reply.'
+    : `Picking back up: ${count} prompts from before are still queued — I'm watching for replies.`);
+});
+
+// Ctrl+Q while the bubble is focused = full clean exit (same as tray Quit).
+document.addEventListener('keydown', (e) => {
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'q') {
+    e.preventDefault();
+    window.mocha.quit();
+  }
+});
+
+/* ---------- drag + click quips ---------- */
+/* v5.2 drag animation: she dangles from the cursor — pendulum swing driven
+ * by drag velocity/acceleration, legs-kick wobble, stretch while held,
+ * landing squash + annoyed-cute quip on drop. CSS transform physics on the
+ * existing clip (no new asset needed); transform-origin at the grab point
+ * near her head so the body swings below it like she's held by the scruff. */
+const DRAG_QUIPS = [
+  'put me DOWN 😭',
+  'COFFEE. I am not luggage!!',
+  'Okay okay I\'m awake, I\'m AWAKE 😭',
+  'The disrespect?? In my own desktop??',
+  'I have legs for a reason, sir.',
+  'Dizzy. I\'m dizzy. Happy now?',
+  'You drag me like a browser tab 😭',
+  'Fine. FINE. New spot. I like it here actually.',
+];
+let dragQuipIndex = Math.floor(Math.random() * DRAG_QUIPS.length);
+const dragPhys = { active: false, angle: 0, angVel: 0, velX: 0, velY: 0, raf: 0, lastT: 0, moved: 0 };
+function dragPhysicsFrame(t) {
+  const stage = $('stage');
+  const dt = Math.min(0.05, (t - dragPhys.lastT) / 1000 || 0.016);
+  dragPhys.lastT = t;
+  // Pendulum: gravity pulls to vertical, drag velocity kicks it sideways.
+  const gravity = -28 * Math.sin(dragPhys.angle);
+  const damping = -3.2 * dragPhys.angVel;
+  dragPhys.angVel += (gravity + damping) * dt;
+  dragPhys.angle += dragPhys.angVel * dt;
+  dragPhys.velX *= Math.exp(-dt / 0.12);
+  dragPhys.velY *= Math.exp(-dt / 0.12);
+  const kick = Math.sin(t / 90) * Math.min(1, Math.abs(dragPhys.velX) / 900 + 0.25); // legs kicking
+  const stretch = 1 + Math.min(0.06, Math.abs(dragPhys.velY) / 9000);
+  const squashX = 1 - (stretch - 1) * 0.6 + kick * 0.012;
+  stage.style.transformOrigin = '50% 12%';
+  stage.style.transform =
+    'rotate(' + (dragPhys.angle * 57.3).toFixed(2) + 'deg)'
+    + ' scale(' + squashX.toFixed(3) + ', ' + stretch.toFixed(3) + ')'
+    + ' translateY(' + (kick * 3).toFixed(1) + 'px)';
+  if (dragPhys.active || Math.abs(dragPhys.angle) > 0.004 || Math.abs(dragPhys.angVel) > 0.02) {
+    dragPhys.raf = requestAnimationFrame(dragPhysicsFrame);
+  } else {
+    stage.style.transform = '';
+    stage.style.transformOrigin = '';
+    stage.classList.remove('dragging');
+  }
+}
+function dragStart() {
+  dragPhys.active = true;
+  dragPhys.moved = 0;
+  $('stage').classList.add('dragging');
+  cancelAnimationFrame(dragPhys.raf);
+  dragPhys.lastT = performance.now();
+  dragPhys.raf = requestAnimationFrame(dragPhysicsFrame);
+}
+function dragMove(dx, dy, dtMs) {
+  dragPhys.moved += Math.abs(dx) + Math.abs(dy);
+  const dt = Math.max(dtMs, 1) / 1000;
+  const vx = dx / dt; const vy = dy / dt;
+  // Acceleration of the hand torques the pendulum (swing opposite travel).
+  dragPhys.angVel += ((vx - dragPhys.velX) / 2600) * -1;
+  dragPhys.angVel = Math.max(-6, Math.min(6, dragPhys.angVel));
+  dragPhys.velX = vx; dragPhys.velY = vy;
+}
+function dragEnd() {
+  dragPhys.active = false;
+  const stage = $('stage');
+  if (dragPhys.moved >= 40) {
+    // Landing squash + quip (only for a real drag, not a click).
+    stage.classList.remove('landing');
+    void stage.offsetWidth;
+    stage.classList.add('landing');
+    setTimeout(() => stage.classList.remove('landing'), 550);
+    if (pendingCount === 0 && document.activeElement !== promptEl) {
+      setMessage(DRAG_QUIPS[dragQuipIndex % DRAG_QUIPS.length]);
+      dragQuipIndex += 1;
+    }
+    scheduleResume(RESUME_DELAY_MS); // back to working/idle/music after play
+  }
+}
+function makeDraggable(el, { onClick } = {}) {
+  let dragging = false;
+  let moved = 0;
+  let lastX = 0;
+  let lastY = 0;
+  let lastT = 0;
+  el.addEventListener('mousedown', (e) => {
+    if (e.button !== 0) return;
+    dragging = true;
+    moved = 0;
+    if (window.MochaGremlin) window.MochaGremlin.notifyUserDrag();
+    lastX = e.screenX;
+    lastY = e.screenY;
+    lastT = performance.now();
+    dragStart();
+  });
+  window.addEventListener('mousemove', (e) => {
+    if (!dragging) return;
+    const dx = e.screenX - lastX;
+    const dy = e.screenY - lastY;
+    if (dx || dy) {
+      moved += Math.abs(dx) + Math.abs(dy);
+      lastX = e.screenX;
+      lastY = e.screenY;
+      const t = performance.now();
+      dragMove(dx, dy, t - lastT);
+      lastT = t;
+      window.mocha.drag(dx, dy);
+    }
+  });
+  window.addEventListener('mouseup', () => {
+    if (!dragging) return;
+    dragging = false;
+    window.mocha.dragEnd();
+    dragEnd();
+    if (moved < 6 && onClick) onClick();
+  });
+}
+
+makeDraggable($('stage'), {
+  onClick: () => {
+    setMessage(QUIPS[quipIndex % QUIPS.length]);
+    quipIndex += 1;
+    if (pendingCount === 0 && Date.now() > manualUntil) burst('milestone', 2400);
+  },
+});
+makeDraggable($('bubble-header'));
+
+document.addEventListener('contextmenu', (e) => {
+  if (e.target === promptEl) return; // keep text-field menu
+  e.preventDefault();
+  window.mocha.contextMenu();
+});
+
+/* ---------- boot ---------- */
+(async () => {
+  const init = await window.mocha.init();
+  initGremlin = init.gremlin || null;
+  assetsBase = init.assetsDir;
+  if (window.MochaVoice) {
+    MochaVoice.init({
+      enabled: !init.voice || init.voice.enabled,
+      volume: init.voice ? init.voice.volume : 0.8,
+      quietHours: !init.voice || init.voice.quietHours,
+      isTyping: () => document.activeElement === promptEl || !!promptEl.value.trim(),
+    });
+  }
+  if (window.MochaWeather) {
+    MochaWeather.init($('stage'), { enabled: init.weatherWindow !== false, showTemp: false });
+  }
+  initMusic(init.music || {});
+  initGremlinModule(init.gremlin || {});
+  if (window.mochaVoiceLocal) {
+    mochaVoiceLocal.init({
+      bridge: window.mocha,
+      promptEl,
+      micBtn: $('mic'),
+      setStatus,
+      enabled: !init.voice || init.voice.enabled,
+      volume: init.voice ? init.voice.volume : 0.8,
+      quietHours: !init.voice || init.voice.quietHours,
+      wakeEnabled: !!(init.voiceLocal && init.voiceLocal.wakeEnabled),
+      onWake: () => { playState('waking'); },
+    });
+  }
+  if (window.mochaBrainLocal) {
+    mochaBrainLocal.init({
+      bridge: window.mocha,
+      setMessage,
+      setStatus,
+      mode: init.brain && init.brain.mode,
+    });
+  }
+  if (window.MochaImageGen) {
+    window.MochaImageGen.init({
+      say: (text) => setMessage(text),
+      setStatus,
+      request: (req) => window.mocha.imageGenRequest(req),
+      detect: () => window.mocha.imageGenDetect(),
+      openFolder: () => window.mocha.imageGenOpenFolder(),
+      onEvent: (cb) => window.mocha.on('mocha:image-gen', cb),
+    });
+  }
+  if (window.MochaGameCommentary) {
+    window.MochaGameCommentary.init({
+      say: (text) => setMessage(text),
+      isBusy: () => document.activeElement === promptEl
+        || !!promptEl.value.trim() || pendingCount > 0,
+      onEvent: (cb) => window.mocha.on('mocha:game-commentary', cb),
+      catParade: (reason) => {
+        if (window.MochaGremlin) window.MochaGremlin.catParade(reason || 'game-win');
+      },
+      voice: (event, text) => speakMocha(event, text),
+      manual: (action, game) => window.mocha.gameCommentaryManual(action, game),
+      setEnabled: (enabled) => window.mocha.gameCommentarySetEnabled(enabled),
+      getState: () => window.mocha.gameCommentaryState(),
+    });
+  }
+  appEl.className = 'size-' + init.size;
+  bubbleEl.classList.toggle('hidden', !init.bubbleVisible);
+  if (init.studioAssignments) applyClipAssignments(init.studioAssignments);
+  stillEl.src = assetUrl('mocha-still.webp');
+  renderEye({ on: init.screenAware !== false, pausedUntil: 0 });
+  if (init.activity) renderActivity(init.activity);
+  renderUnread(init.unreadCount || 0, false);
+
+  refreshSleepy();
+  setInterval(refreshSleepy, 60000);
+
+  const hour = new Date().getHours();
+  const greeting = sleepy ? GREETINGS.night
+    : hour < 12 ? GREETINGS.morning
+    : hour < 18 ? GREETINGS.day
+    : GREETINGS.evening;
+  setMessage(greeting);
+  if (window.MochaVoice) {
+    const bootHour = new Date().getHours();
+    if (bootHour >= 7 && bootHour < 23) speakMocha('wake');
+    else if (sleepy) speakMocha('goodnight', null, { userInitiated: true });
+  }
+  if (!init.bridgeConfigured) {
+    setStatus('Bridge not set up: tray menu → "Bridge setup / reconnect" once, then prompts run silently.');
+  } else if (init.pendingCount > 0) {
+    pendingCount = init.pendingCount;
+  }
+
+  playState('waking', { force: true });
+  burstTimer = setTimeout(() => playState(restingState()), 3400);
+  promptEl.focus();
+})();
+
+/* ---------- behavior engine hooks ---------- */
+const stageEl = $('stage');
+window.mocha.on('mocha:quip', (text) => {
+  // Never steal the bubble while Coffee is typing or a reply is pending.
+  if (document.activeElement === promptEl || promptEl.value.trim() || pendingCount > 0) return;
+  setMessage(text);
+  if (window.MochaVoice) speakMocha('idle', text);
+});
+window.mocha.on('mocha:behavior', ({ flip, walking }) => {
+  if (typeof flip === 'boolean') stageEl.classList.toggle('flipped', flip);
+  if (typeof walking === 'boolean') stageEl.classList.toggle('walking', walking);
+});
+function reportTyping() {
+  window.mocha.typing(document.activeElement === promptEl, !!promptEl.value.trim());
+}
+promptEl.addEventListener('focus', reportTyping);
+promptEl.addEventListener('blur', reportTyping);
+promptEl.addEventListener('input', reportTyping);
+document.addEventListener('mousedown', () => {
+  window.mocha.interacted();
+  if (window.MochaVoice) MochaVoice.noteInteraction();
+  if (window.mochaVoiceLocal) mochaVoiceLocal.noteInteraction();
+});
+
+/* ---------- screen-aware eye toggle ---------- */
+const eyeBtn = $('eye-toggle');
+const captureCue = $('capture-cue');
+function renderEye({ on, pausedUntil }) {
+  const paused = pausedUntil && pausedUntil > Date.now();
+  eyeBtn.classList.toggle('off', !on);
+  eyeBtn.classList.toggle('paused', !!paused);
+  eyeBtn.setAttribute('aria-pressed', String(!!on));
+  eyeBtn.title = !on
+    ? 'Screen-aware comments: OFF — click to turn on (Ctrl+Shift+E)'
+    : paused
+      ? 'Screen-aware comments: PAUSED — click to turn off (Ctrl+Shift+E)'
+      : 'Screen-aware comments: ON — click to turn off (Ctrl+Shift+E)';
+}
+eyeBtn.addEventListener('click', (e) => {
+  e.stopPropagation();
+  window.mocha.toggleScreenAware();
+});
+eyeBtn.addEventListener('mousedown', (e) => e.stopPropagation());
+window.mocha.on('mocha:screen-aware', renderEye);
+window.mocha.on('mocha:capture-cue', () => {
+  captureCue.hidden = false;
+  captureCue.style.animation = 'none';
+  void captureCue.offsetWidth;
+  captureCue.style.animation = '';
+  setTimeout(() => { captureCue.hidden = true; }, 1450);
+});
+
+
+/* ---------- v2: activity status + unread + task center ---------- */
+const activityLabel = $('activity-label');
+const unreadBadge = $('unread-badge');
+const stageBadge = $('stage-badge');
+const taskCenter = $('task-center');
+const taskListEl = $('task-list');
+const taskEmpty = $('task-empty');
+const tasksToggle = $('tasks-toggle');
+
+const ACTIVITY_ANIM = {
+  idle: 'idle', thinking: 'working', making: 'making',
+  happy: 'milestone', sleepy: 'idle', syncing: 'idle', disconnected: 'idle',
+};
+
+function renderUnread(count, bounce) {
+  unreadCount = count || 0;
+  const label = unreadCount > 9 ? '9+' : String(unreadCount);
+  unreadBadge.hidden = unreadCount === 0;
+  stageBadge.hidden = unreadCount === 0;
+  unreadBadge.textContent = label;
+  stageBadge.textContent = label;
+  if (bounce && unreadCount > 0) {
+    stageEl.classList.remove('bounce');
+    void stageEl.offsetWidth;
+    stageEl.classList.add('bounce');
+    setTimeout(() => stageEl.classList.remove('bounce'), 2300);
+  }
+}
+
+function renderTasks(tasks) {
+  const list = Array.isArray(tasks) ? tasks : [];
+  taskListEl.innerHTML = '';
+  taskEmpty.style.display = list.length ? 'none' : '';
+  for (const t of list) {
+    const li = document.createElement('li');
+    const chip = document.createElement('span');
+    chip.className = 'task-chip ' + (t.status || 'queued');
+    chip.textContent = t.status === 'on-it' ? 'on it' : (t.status || 'queued');
+    li.appendChild(chip);
+    const promptSpan = document.createElement('span');
+    promptSpan.textContent = (t.prompt || '(screen-aware comment)').slice(0, 110);
+    li.appendChild(promptSpan);
+    if (t.reply) {
+      const replyDiv = document.createElement('div');
+      replyDiv.className = 'task-reply';
+      replyDiv.textContent = '↳ ' + t.reply.slice(0, 160);
+      li.appendChild(replyDiv);
+    }
+    taskListEl.appendChild(li);
+  }
+}
+
+function renderActivity(a) {
+  if (!a) return;
+  activityStatus = a.status || 'idle';
+  activityLabel.textContent = a.label || activityStatus;
+  activityLabel.title = 'Mocha activity: ' + (a.label || activityStatus);
+  stateDot.className = activityStatus;
+  stateDot.title = activityStatus;
+  if (typeof a.pendingCount === 'number') pendingCount = a.pendingCount;
+  if (typeof a.unreadCount === 'number') renderUnread(a.unreadCount, false);
+  renderTasks(a.tasks);
+  // Character follows presence when not wandering/typing/manual.
+  const typing = document.activeElement === promptEl || promptEl.value.trim();
+  if (!typing && !stageEl.classList.contains('walking') && Date.now() > manualUntil
+      && Date.now() > overrideUntil && !musicDancing && !dragPhys.active) {
+    const anim = ACTIVITY_ANIM[activityStatus] || 'idle';
+    if (anim === 'milestone') {
+      if (currentState !== 'milestone') burst('milestone', 3200);
+    } else if (currentState !== anim) {
+      playState(anim);
+    }
+  }
+}
+
+window.mocha.on('mocha:activity', renderActivity);
+window.mocha.on('mocha:unread', ({ count, bounce }) => renderUnread(count, bounce));
+
+tasksToggle.addEventListener('click', (e) => {
+  e.stopPropagation();
+  taskCenter.hidden = !taskCenter.hidden;
+  tasksToggle.setAttribute('aria-expanded', String(!taskCenter.hidden));
+});
+tasksToggle.addEventListener('mousedown', (e) => e.stopPropagation());
+window.addEventListener('focus', () => {
+  if (!bubbleEl.classList.contains('hidden')) window.mocha.markRead();
+});
+
+/* ---------- v2: image drag-drop / paste ---------- */
+const attachmentChip = $('attachment-chip');
+const attachmentThumb = $('attachment-thumb');
+const attachmentName = $('attachment-name');
+const dropHint = $('drop-hint');
+
+function setAttachment(file) {
+  if (!file || !file.type || !file.type.startsWith('image/')) {
+    setStatus('That was not an image — drop a screenshot or picture on me.');
+    return;
+  }
+  if (file.size > 8 * 1024 * 1024) {
+    setStatus('That image is over 8 MB — crop it smaller and drop it again.');
+    return;
+  }
+  const reader = new FileReader();
+  reader.onload = () => {
+    attachment = { name: file.name || 'image.png', dataUrl: String(reader.result) };
+    attachmentThumb.src = attachment.dataUrl;
+    attachmentName.textContent = attachment.name;
+    attachmentChip.hidden = false;
+    setStatus('Image attached — add a note if you want, then Send.');
+    promptEl.focus();
+  };
+  reader.readAsDataURL(file);
+}
+
+function clearAttachment() {
+  attachment = null;
+  attachmentChip.hidden = true;
+  attachmentThumb.removeAttribute('src');
+}
+$('attachment-remove').addEventListener('click', clearAttachment);
+
+let dragDepth = 0;
+document.addEventListener('dragenter', (e) => {
+  e.preventDefault();
+  dragDepth += 1;
+  dropHint.hidden = false;
+});
+document.addEventListener('dragover', (e) => e.preventDefault());
+document.addEventListener('dragleave', (e) => {
+  e.preventDefault();
+  dragDepth = Math.max(0, dragDepth - 1);
+  if (dragDepth === 0) dropHint.hidden = true;
+});
+document.addEventListener('drop', (e) => {
+  e.preventDefault();
+  dragDepth = 0;
+  dropHint.hidden = true;
+  const file = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+  if (file) setAttachment(file);
+});
+promptEl.addEventListener('paste', (e) => {
+  const items = (e.clipboardData && e.clipboardData.items) || [];
+  for (const item of items) {
+    if (item.type && item.type.startsWith('image/')) {
+      e.preventDefault();
+      setAttachment(item.getAsFile());
+      return;
+    }
+  }
+});
+
+/* ---------- v5: local voice draft (whisper, review before send) ---------- */
+const micBtn = $('mic');
+micBtn.hidden = false;
+micBtn.addEventListener('mousedown', (e) => e.stopPropagation());
+micBtn.addEventListener('click', (e) => {
+  e.stopPropagation();
+  if (window.mochaVoiceLocal) mochaVoiceLocal.toggleDictation();
+});
+
+
+/* ---------- v4 modules: music dancing, gremlin, voice, weather ---------- */
+function musicBusy() {
+  return pendingCount > 0
+    || dragPhys.active
+    || document.activeElement === promptEl
+    || !!promptEl.value.trim()
+    || stageEl.classList.contains('walking')
+    || Date.now() < manualUntil;
+}
+
+function initMusic(music) {
+  if (!window.MochaMusic) return;
+  window.MochaMusic.init({
+    container: stageEl,
+    videos,
+    panelEl: $('music-panel'),
+    isBusy: musicBusy,
+    say: (text) => { if (!musicBusy()) setMessage(text); },
+    onDanceStart: () => { musicDancing = true; if (pendingCount === 0) playState(danceState()); },
+    onDanceTier: (tier) => {
+      danceTier = tier;
+      // Smooth crossfade: playState dual-video swaps with fade (styles.css .clip).
+      if (musicDancing && pendingCount === 0 && Date.now() > overrideUntil) {
+        playState(danceState());
+      }
+    },
+    onDanceStop: () => { musicDancing = false; playState(underlyingState()); applyRate(); },
+    onError: (err) => {
+      setStatus(err.message);
+      window.MochaMusic.showPanel(true);
+    },
+    onStateChange: (st) => window.mocha.musicReport({
+      running: st.running, mode: st.mode, dancing: st.dancing, bpm: st.bpm,
+    }),
+    onConfigChange: (patch) => window.mocha.musicSave(patch),
+    sensitivity: music.sensitivity,
+    manualBpm: music.manualBpm,
+    source: music.source,
+    autoStart: music.enabled !== false,
+  });
+  window.addEventListener('mocha:drop', () => {
+    speakMocha('musicDrop');
+  });
+  window.addEventListener('mocha:energy', (e) => {
+    if (window.mocha && window.mocha.musicEnergy && e.detail) {
+      window.mocha.musicEnergy({ bass: e.detail.bass, energy: e.detail.energy });
+    }
+  });
+}
+
+window.mocha.on('mocha:music', ({ action, value }) => {
+  if (!window.MochaMusic) return;
+  if (action === 'start') window.MochaMusic.start(value);
+  else if (action === 'stop') window.MochaMusic.stop();
+  else if (action === 'sensitivity') window.MochaMusic.setSensitivity(value);
+  else if (action === 'panel') window.MochaMusic.togglePanel();
+});
+
+function initGremlinModule(gremlin) {
+  if (!window.MochaGremlin || gremlin.enabled === false) return;
+  window.MochaGremlin.init({
+    petEl: stageEl,
+    say: (text) => setMessage(text),
+    confetti: () => burst('milestone', 2600),
+    moveWindowTo: (x, y, o) => window.mocha.gremlinMoveTo(x, y, o && o.durationMs),
+    returnHome: () => window.mocha.gremlinReturnHome(),
+    getPetBounds: () => window.mocha.gremlinPetBounds(),
+    getCursor: () => window.mocha.gremlinCursor(),
+    isBusy: () => document.activeElement === promptEl
+      || !!promptEl.value.trim() || pendingCount > 0,
+    onForegroundWindow: (cb) => window.mocha.on('mocha:foreground-window', cb),
+    onPerchChange: (perched) => {
+      bubbleEl.classList.toggle('hidden', perched || !bubbleWanted);
+    },
+    mischief: gremlin.mischief || 'normal',
+    windowPerchEnabled: gremlin.windowPerch !== false,
+    bannerText: '',
+  });
+  window.mocha.on('mocha:gremlin', ({ command, level, force }) => {
+    if (!window.MochaGremlin) return;
+    if (command === 'cat-parade') {
+      window.MochaGremlin.catParade('tray', { force: !!force });
+      if (window.MochaVoice) speakMocha('catParade');
+    } else if (command === 'cursor-toy') window.MochaGremlin.throwCursorToy();
+    else if (command === 'icon-mischief') window.MochaGremlin.iconMischief();
+    else if (command === 'perch-off') window.MochaGremlin.setWindowPerchEnabled(false);
+    else if (command === 'mischief') window.MochaGremlin.setMischief(level);
+  });
+  window.addEventListener('mocha:celebrate', () => {
+    if (window.MochaVoice) speakMocha('catParade');
+  });
+}
+
+window.mocha.on('mocha:voice', ({ event, text, userInitiated }) => {
+  if (event && window.MochaVoice) speakMocha(event, text, { userInitiated: !!userInitiated });
+});
+window.mocha.on('mocha:voice-config', (cfg) => {
+  if (typeof cfg.enabled === 'boolean' && window.MochaVoice) MochaVoice.setEnabled(cfg.enabled);
+  if (typeof cfg.quietHours === 'boolean' && window.MochaVoice) MochaVoice.setQuietHours(cfg.quietHours);
+  if (window.mochaVoiceLocal) {
+    if (typeof cfg.enabled === 'boolean') mochaVoiceLocal.setEnabled(cfg.enabled);
+    if (typeof cfg.volume === 'number') mochaVoiceLocal.setVolume(cfg.volume);
+  }
+  if (typeof cfg.weatherWindow === 'boolean' && window.MochaWeather) {
+    MochaWeather.setEnabled(cfg.weatherWindow);
+  }
+});
+window.addEventListener('mocha:weather', (e) => {
+  if (!window.MochaVoice || !e.detail) return;
+  const { condition, goldenHour, changed } = e.detail;
+  if (changed && changed.includes('condition')
+      && ['rain', 'drizzle', 'storm'].includes(condition)) speakMocha('rain');
+  if (changed && changed.includes('goldenHour') && goldenHour) speakMocha('goldenHour');
+});

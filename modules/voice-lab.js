@@ -1,0 +1,650 @@
+'use strict';
+/*
+ * Mocha Desktop v5.1 — modules/voice-lab.js (MAIN process)
+ * ---------------------------------------------------------------------------
+ * Voice Lab: Mocha speaks in a consented cloned voice, fully local.
+ *
+ *   Engine   XTTS-v2 (Coqui TTS) in a persistent Python worker subprocess
+ *            (helpers/xtts-worker.py), JSON-lines over stdin/stdout.
+ *            CUDA on Coffee's RTX 3080 when available, CPU fallback.
+ *   Setup    Explicit only (tray / Voice Lab button). helpers/setup-xtts.ps1
+ *            builds %APPDATA%\MochaDesktop\models\xtts\ (embeddable Python
+ *            3.11 + PyTorch CUDA + TTS) with progress lines parsed here and
+ *            forwarded to the bubble + Voice Lab window. The XTTS model
+ *            itself (~1.8GB) downloads on first worker start.
+ *   Profiles %APPDATA%\MochaDesktop\voice-lab\profiles\<id>\
+ *              profile.json   name, consent {confirmed, note, at}, source,
+ *                             reference seconds/hash, createdAt
+ *              reference.wav  normalized mono reference (renderer-decoded)
+ *              samples\       original takes kept with the profile
+ *              cache\         generated lines, hash-named by text
+ *            Consent is REQUIRED at intake and stored with the profile.
+ *            No profile can be created or activated without it. Samples
+ *            and generated audio never leave this PC; delete removes the
+ *            whole profile folder (samples + cache included).
+ *   Playback synthesize(text, {waitMs}) — cache hit is instant; a miss
+ *            starts background generation and only waits waitMs (voice
+ *            lines pass ~1.5s, then Piper speaks now and the XTTS line
+ *            is cached for next time; the Voice Lab test button waits).
+ *
+ * License note: XTTS-v2 weights are Coqui Public Model License (CPML),
+ * non-commercial use. Fine for Coffee's personal desktop pet; not for
+ * selling Mocha merch with this voice. The worker sets COQUI_TOS_AGREED=1
+ * so first run doesn't hang on an interactive license prompt — the README
+ * and Voice Lab window both state the terms plainly.
+ *
+ * This module never requires electron — ipcMain/send/config are injected,
+ * so pure logic unit-tests headlessly (helpers/test-voice-lab.js).
+ */
+const fs = require('fs');
+const path = require('path');
+const os = require('os');
+const crypto = require('crypto');
+const { spawn } = require('child_process');
+const { pathToFileURL } = require('url');
+
+const MIN_REFERENCE_SEC = 30;
+const MAX_REFERENCE_SEC = 300; // 5 min; renderer trims longer uploads
+const MAX_REFERENCE_BYTES = 64 * 1024 * 1024;
+
+/* ---------------- pure helpers (unit-tested) ---------------- */
+
+function speakable(text) {
+  return String(text || '')
+    .replace(/[\u{1F000}-\u{1FAFF}\u{2600}-\u{27BF}\u{FE0F}\u{2726}\u{2728}]/gu, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 600);
+}
+
+function slugifyProfileId(name, now) {
+  const base = String(name || 'voice')
+    .toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '')
+    .slice(0, 32) || 'voice';
+  const stamp = (now || Date.now()).toString(36);
+  return base + '-' + stamp;
+}
+
+function isSafeProfileId(id) {
+  return typeof id === 'string' && /^[a-z0-9][a-z0-9-]{0,63}$/.test(id);
+}
+
+// Intake gate. Consent is not a formality here: without an explicit
+// confirmation the profile does not get created, full stop.
+function validateProfileIntake(input) {
+  const o = input || {};
+  const name = String(o.name || '').trim();
+  if (!name) return { ok: false, error: 'Give the voice profile a name.' };
+  if (name.length > 60) return { ok: false, error: 'Profile name is too long (60 chars max).' };
+  if (o.consentConfirmed !== true) {
+    return { ok: false, error: 'Consent confirmation is required: only clone a voice whose owner said yes (or a synthetic/licensed voice you have rights to).' };
+  }
+  const seconds = Number(o.referenceSeconds);
+  if (!Number.isFinite(seconds) || seconds < MIN_REFERENCE_SEC) {
+    return { ok: false, error: `Reference audio is too short — need at least ${MIN_REFERENCE_SEC}s of clean speech (60–120s is the sweet spot).` };
+  }
+  if (seconds > MAX_REFERENCE_SEC + 5) {
+    return { ok: false, error: 'Reference audio is over 5 minutes — trim it to the cleanest 1–2 minutes.' };
+  }
+  if (!o.wavBase64 || typeof o.wavBase64 !== 'string') {
+    return { ok: false, error: 'No reference audio attached.' };
+  }
+  return { ok: true, name, seconds };
+}
+
+function cacheKeyFor(profileId, referenceHash, text) {
+  return crypto.createHash('sha1')
+    .update(profileId + '|' + (referenceHash || '') + '|' + speakable(text))
+    .digest('hex').slice(0, 24);
+}
+
+function isWavBuffer(buf) {
+  return Buffer.isBuffer(buf) && buf.length > 44
+    && buf.toString('ascii', 0, 4) === 'RIFF'
+    && buf.toString('ascii', 8, 12) === 'WAVE';
+}
+
+// Parse one progress line from setup-xtts.ps1: "MOCHA_PROGRESS|<pct>|<label>"
+// or "MOCHA_DONE|<label>" / "MOCHA_ERROR|<label>". Anything else is log noise.
+function parseSetupLine(line) {
+  const s = String(line || '').trim();
+  let m = /^MOCHA_PROGRESS\|(\d{1,3})\|(.*)$/.exec(s);
+  if (m) return { phase: 'setup', pct: Math.min(100, Number(m[1])), label: m[2] };
+  m = /^MOCHA_DONE\|(.*)$/.exec(s);
+  if (m) return { phase: 'done', pct: 100, label: m[1] };
+  m = /^MOCHA_ERROR\|(.*)$/.exec(s);
+  if (m) return { phase: 'error', label: m[1] };
+  return null;
+}
+
+/* ---------------- main factory ---------------- */
+function createVoiceLab(opts) {
+  const o = opts || {};
+  const userDataDir = o.userDataDir
+    || path.join(process.env.APPDATA || os.homedir(), 'MochaDesktop');
+  const getConfig = typeof o.getConfig === 'function' ? o.getConfig : () => ({});
+  const setConfig = typeof o.setConfig === 'function' ? o.setConfig : () => {};
+  const send = typeof o.send === 'function' ? o.send : () => {};
+  const spawnImpl = o.spawnImpl || spawn;
+  const platform = o.platform || process.platform;
+  const helpersDir = o.helpersDir || path.join(__dirname, '..', 'helpers');
+
+  const labDir = path.join(userDataDir, 'voice-lab');
+  const profilesDir = path.join(labDir, 'profiles');
+  const xttsDir = path.join(userDataDir, 'models', 'xtts');
+  const pythonExe = platform === 'win32'
+    ? path.join(xttsDir, 'python', 'python.exe')
+    : path.join(xttsDir, 'python', 'bin', 'python');
+  const workerScript = path.join(helpersDir, 'xtts-worker.py')
+    .replace('app.asar', 'app.asar.unpacked');
+  const setupScript = path.join(helpersDir, 'setup-xtts.ps1')
+    .replace('app.asar', 'app.asar.unpacked');
+
+  let worker = null;          // { proc, ready, device, buffer, pending:Map }
+  let workerStarting = null;  // promise
+  let setupInFlight = null;
+  let pregenerateInFlight = null;
+  const inflight = new Map(); // cacheKey -> Promise<result>
+
+  function cfg(key, fallback) {
+    const c = getConfig() || {};
+    return c[key] === undefined ? fallback : c[key];
+  }
+
+  /* ---------------- profiles ---------------- */
+
+  function profileDir(id) { return path.join(profilesDir, id); }
+
+  function readProfile(id) {
+    if (!isSafeProfileId(id)) return null;
+    try {
+      const p = JSON.parse(fs.readFileSync(
+        path.join(profileDir(id), 'profile.json'), 'utf8'));
+      if (!p || p.id !== id) return null;
+      p.referenceExists = fs.existsSync(path.join(profileDir(id), 'reference.wav'));
+      return p;
+    } catch (_) { return null; }
+  }
+
+  function listProfiles() {
+    let ids = [];
+    try {
+      ids = fs.readdirSync(profilesDir, { withFileTypes: true })
+        .filter((e) => e.isDirectory()).map((e) => e.name);
+    } catch (_) { /* none yet */ }
+    return ids.map(readProfile).filter(Boolean)
+      .sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0))
+      .map((p) => ({
+        id: p.id, name: p.name, source: p.source || 'upload',
+        referenceSeconds: p.referenceSeconds || null,
+        consentNote: (p.consent && p.consent.note) || '',
+        createdAt: p.createdAt || null,
+        referenceExists: !!p.referenceExists,
+        cachedLines: countCache(p.id),
+      }));
+  }
+
+  function countCache(id) {
+    try {
+      return fs.readdirSync(path.join(profileDir(id), 'cache'))
+        .filter((f) => f.endsWith('.wav')).length;
+    } catch (_) { return 0; }
+  }
+
+  function activeProfile() {
+    const id = cfg('voiceLabActiveProfileId', '');
+    if (!id) return null;
+    const p = readProfile(id);
+    // A profile without recorded consent is never usable, even if the
+    // config points at it (hand-edited config, restored backup, …).
+    if (!p || !p.consent || p.consent.confirmed !== true || !p.referenceExists) {
+      return null;
+    }
+    return p;
+  }
+
+  function createProfile(input) {
+    const v = validateProfileIntake(input);
+    if (!v.ok) return v;
+    let wav;
+    try { wav = Buffer.from(input.wavBase64, 'base64'); }
+    catch (_) { return { ok: false, error: 'Reference audio could not be decoded.' }; }
+    if (!isWavBuffer(wav)) {
+      return { ok: false, error: 'Reference audio must arrive as WAV (the Voice Lab converts uploads/recordings for you).' };
+    }
+    if (wav.length > MAX_REFERENCE_BYTES) {
+      return { ok: false, error: 'Reference audio file is too large.' };
+    }
+    const id = slugifyProfileId(v.name);
+    const dir = profileDir(id);
+    fs.mkdirSync(path.join(dir, 'samples'), { recursive: true });
+    fs.mkdirSync(path.join(dir, 'cache'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'reference.wav'), wav);
+    // Keep the original takes with the profile when the renderer sends them.
+    const takes = Array.isArray(input.takes) ? input.takes.slice(0, 24) : [];
+    takes.forEach((t, i) => {
+      try {
+        if (t && t.wavBase64) {
+          const b = Buffer.from(t.wavBase64, 'base64');
+          if (isWavBuffer(b) && b.length <= MAX_REFERENCE_BYTES) {
+            fs.writeFileSync(path.join(dir, 'samples',
+              'take-' + String(i + 1).padStart(2, '0') + '.wav'), b);
+          }
+        }
+      } catch (_) { /* a bad take never blocks the profile */ }
+    });
+    const profile = {
+      id,
+      name: v.name,
+      source: ['upload', 'recorded', 'synthetic'].includes(input.source)
+        ? input.source : 'upload',
+      referenceSeconds: Math.round(v.seconds * 10) / 10,
+      referenceHash: crypto.createHash('sha1').update(wav).digest('hex').slice(0, 16),
+      consent: {
+        confirmed: true,
+        note: String(input.consentNote || '').trim().slice(0, 500),
+        at: new Date().toISOString(),
+      },
+      createdAt: Date.now(),
+    };
+    fs.writeFileSync(path.join(dir, 'profile.json'),
+      JSON.stringify(profile, null, 2) + '\n');
+    return { ok: true, profile: listProfiles().find((p) => p.id === id) };
+  }
+
+  function setActiveProfile(id) {
+    if (!id) {
+      setConfig({ voiceLabActiveProfileId: '' });
+      return { ok: true, activeProfileId: '' };
+    }
+    const p = readProfile(id);
+    if (!p) return { ok: false, error: 'That voice profile does not exist.' };
+    if (!p.consent || p.consent.confirmed !== true) {
+      return { ok: false, error: 'That profile has no consent on record, so it cannot be activated.' };
+    }
+    if (!p.referenceExists) {
+      return { ok: false, error: 'That profile is missing its reference audio.' };
+    }
+    setConfig({ voiceLabActiveProfileId: id });
+    return { ok: true, activeProfileId: id };
+  }
+
+  function deleteProfile(id) {
+    if (!isSafeProfileId(id)) return { ok: false, error: 'Bad profile id.' };
+    const dir = profileDir(id);
+    // Belt and braces: only ever delete inside profilesDir.
+    if (!path.resolve(dir).startsWith(path.resolve(profilesDir) + path.sep)) {
+      return { ok: false, error: 'Refusing to delete outside the voice-lab folder.' };
+    }
+    try { fs.rmSync(dir, { recursive: true, force: true }); }
+    catch (err) { return { ok: false, error: String(err && err.message || err) }; }
+    if (cfg('voiceLabActiveProfileId', '') === id) {
+      setConfig({ voiceLabActiveProfileId: '' });
+    }
+    return { ok: true };
+  }
+
+  /* ---------------- XTTS setup ---------------- */
+
+  function xttsInstalled() {
+    return fs.existsSync(pythonExe)
+      && fs.existsSync(path.join(xttsDir, 'installed.json'));
+  }
+
+  function status() {
+    const active = activeProfile();
+    return {
+      ok: true,
+      enabled: cfg('voiceLabEnabled', true) !== false,
+      xttsInstalled: xttsInstalled(),
+      xttsDir,
+      workerReady: !!(worker && worker.ready),
+      workerDevice: worker && worker.ready ? worker.device : null,
+      setupRunning: !!setupInFlight,
+      pregenerating: !!pregenerateInFlight,
+      activeProfileId: active ? active.id : '',
+      activeProfileName: active ? active.name : null,
+      profiles: listProfiles(),
+      // Ready = she can actually speak in the cloned voice right now-ish
+      // (worker may still need its first model load).
+      ready: cfg('voiceLabEnabled', true) !== false
+        && xttsInstalled() && !!active,
+    };
+  }
+
+  function reportProgress(p) {
+    send('mocha:voice-lab-progress', p);
+  }
+
+  function setup(setupOpts) {
+    if (setupInFlight) return setupInFlight;
+    const so = setupOpts || {};
+    const onProgress = (p) => {
+      reportProgress(p);
+      if (so.onProgress) { try { so.onProgress(p); } catch (_) {} }
+    };
+    if (platform !== 'win32') {
+      return Promise.resolve({ ok: false,
+        error: 'XTTS setup script is Windows-only (Coffee\'s PC is the target).' });
+    }
+    if (xttsInstalled() && !so.force) {
+      onProgress({ phase: 'done', pct: 100, label: 'XTTS already set up' });
+      return Promise.resolve({ ok: true, alreadyReady: true, status: status() });
+    }
+    setupInFlight = new Promise((resolve) => {
+      fs.mkdirSync(xttsDir, { recursive: true });
+      onProgress({ phase: 'setup', pct: 1,
+        label: 'Setting up XTTS voice cloning — big one-time download (~5GB with CUDA), progress here…' });
+      let proc;
+      try {
+        proc = spawnImpl('powershell.exe',
+          ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
+            '-File', setupScript, '-InstallDir', xttsDir],
+          { windowsHide: true });
+      } catch (err) {
+        setupInFlight = null;
+        return resolve({ ok: false, error: String(err && err.message || err) });
+      }
+      let tail = '';
+      const onData = (d) => {
+        tail = (tail + d.toString()).slice(-4000);
+        for (const line of d.toString().split(/\r?\n/)) {
+          const p = parseSetupLine(line);
+          if (p) onProgress(p);
+        }
+      };
+      if (proc.stdout) proc.stdout.on('data', onData);
+      if (proc.stderr) proc.stderr.on('data', onData);
+      proc.on('error', (err) => {
+        setupInFlight = null;
+        resolve({ ok: false, error: String(err && err.message || err) });
+      });
+      proc.on('close', (code) => {
+        setupInFlight = null;
+        const ok = code === 0 && xttsInstalled();
+        onProgress(ok
+          ? { phase: 'done', pct: 100, label: 'XTTS ready — pick or record a voice in the Voice Lab' }
+          : { phase: 'error', label: 'XTTS setup hiccup (exit ' + code + '). helpers\\setup-xtts.ps1 does the same by hand.' });
+        resolve({ ok, code, error: ok ? null : tail.split('\n').slice(-3).join(' '),
+          status: status() });
+      });
+    });
+    return setupInFlight;
+  }
+
+  /* ---------------- XTTS worker (persistent subprocess) ---------------- */
+
+  function startWorker() {
+    if (worker && worker.ready) return Promise.resolve(worker);
+    if (workerStarting) return workerStarting;
+    if (!xttsInstalled()) {
+      return Promise.reject(new Error('XTTS not set up yet (Voice Lab → Set up XTTS)'));
+    }
+    workerStarting = new Promise((resolve, reject) => {
+      let proc;
+      try {
+        proc = spawnImpl(pythonExe, [workerScript], {
+          cwd: xttsDir,
+          windowsHide: true,
+          env: {
+            ...process.env,
+            // XTTS-v2 weights: Coqui Public Model License (non-commercial).
+            // Personal desktop-pet use; stated in README + Voice Lab.
+            COQUI_TOS_AGREED: '1',
+            TTS_HOME: path.join(xttsDir, 'model-cache'),
+            PYTHONIOENCODING: 'utf-8',
+          },
+        });
+      } catch (err) {
+        workerStarting = null;
+        return reject(err);
+      }
+      const w = { proc, ready: false, device: null, buffer: '',
+        pending: new Map(), seq: 0 };
+      worker = w;
+      const bootTimer = setTimeout(() => {
+        // First start downloads the ~1.8GB model; give it real time.
+        if (!w.ready) {
+          try { proc.kill(); } catch (_) {}
+          if (worker === w) worker = null;
+          workerStarting = null;
+          reject(new Error('XTTS worker timed out starting (model download may still be running — try again)'));
+        }
+      }, 30 * 60 * 1000);
+      if (proc.stdout) {
+        proc.stdout.on('data', (d) => {
+          w.buffer += d.toString();
+          let idx;
+          while ((idx = w.buffer.indexOf('\n')) >= 0) {
+            const line = w.buffer.slice(0, idx).trim();
+            w.buffer = w.buffer.slice(idx + 1);
+            if (!line) continue;
+            let msg;
+            try { msg = JSON.parse(line); } catch (_) { continue; }
+            if (msg.type === 'progress') {
+              reportProgress({ phase: 'model', label: msg.label || 'Loading XTTS model…' });
+            } else if (msg.type === 'ready') {
+              w.ready = true;
+              w.device = msg.device || 'cpu';
+              clearTimeout(bootTimer);
+              workerStarting = null;
+              reportProgress({ phase: 'done', pct: 100,
+                label: 'Cloned voice ready (' + w.device.toUpperCase() + ')' });
+              resolve(w);
+            } else if (msg.type === 'result' && msg.id != null) {
+              const p = w.pending.get(msg.id);
+              if (p) { w.pending.delete(msg.id); p(msg); }
+            }
+          }
+        });
+      }
+      if (proc.stderr) {
+        proc.stderr.on('data', (d) => {
+          const s = d.toString().trim();
+          if (s) console.error('[mocha-xtts]', s.slice(0, 500));
+        });
+      }
+      proc.on('error', (err) => {
+        clearTimeout(bootTimer);
+        if (worker === w) worker = null;
+        workerStarting = null;
+        for (const p of w.pending.values()) {
+          p({ ok: false, error: String(err && err.message || err) });
+        }
+        w.pending.clear();
+        if (!w.ready) reject(err);
+      });
+      proc.on('close', (code) => {
+        clearTimeout(bootTimer);
+        const wasReady = w.ready;
+        if (worker === w) worker = null;
+        workerStarting = null;
+        for (const p of w.pending.values()) {
+          p({ ok: false, error: 'XTTS worker exited (code ' + code + ')' });
+        }
+        w.pending.clear();
+        if (!wasReady) {
+          reject(new Error('XTTS worker exited during startup (code ' + code + ')'));
+        }
+      });
+    });
+    return workerStarting;
+  }
+
+  async function workerGenerate(profile, text, outPath) {
+    const w = await startWorker();
+    const id = ++w.seq;
+    const result = new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        w.pending.delete(id);
+        resolve({ ok: false, error: 'XTTS generation timed out' });
+      }, 5 * 60 * 1000);
+      w.pending.set(id, (msg) => { clearTimeout(timer); resolve(msg); });
+    });
+    w.proc.stdin.write(JSON.stringify({
+      id,
+      text,
+      speakerWav: path.join(profileDir(profile.id), 'reference.wav'),
+      outPath,
+      language: 'en',
+    }) + '\n');
+    return result;
+  }
+
+  /* Synthesize one line in the active profile's voice.
+   * opts.waitMs: how long to wait for a cache miss before returning
+   * { ok:false, pending:true } (generation continues and caches).
+   * Voice lines pass ~1500 (Piper covers now); test lines wait fully. */
+  async function synthesize(text, synthOpts) {
+    const so = synthOpts || {};
+    const clean = speakable(text);
+    if (!clean) return { ok: false, engine: 'none', error: 'Empty text' };
+    if (cfg('voiceLabEnabled', true) === false) {
+      return { ok: false, engine: 'xtts-disabled', error: 'Voice Lab is off' };
+    }
+    const profile = so.profileId ? readProfile(so.profileId) : activeProfile();
+    if (!profile || !profile.consent || profile.consent.confirmed !== true) {
+      return { ok: false, engine: 'xtts-no-profile',
+        error: 'No consented voice profile active' };
+    }
+    if (!xttsInstalled()) {
+      return { ok: false, engine: 'xtts-not-setup',
+        error: 'XTTS not set up yet (Voice Lab → Set up XTTS)' };
+    }
+    const key = cacheKeyFor(profile.id, profile.referenceHash, clean);
+    const cacheDir = path.join(profileDir(profile.id), 'cache');
+    fs.mkdirSync(cacheDir, { recursive: true });
+    const outPath = path.join(cacheDir, key + '.wav');
+    if (fs.existsSync(outPath) && fs.statSync(outPath).size > 1000) {
+      return { ok: true, engine: 'xtts', cached: true, profileId: profile.id,
+        path: outPath, fileUrl: pathToFileURL(outPath).toString() };
+    }
+    if (!inflight.has(key)) {
+      const tmpOut = outPath + '.tmp.wav';
+      const job = (async () => {
+        try {
+          const res = await workerGenerate(profile, clean, tmpOut);
+          if (!res.ok || !fs.existsSync(tmpOut)) {
+            try { fs.unlinkSync(tmpOut); } catch (_) {}
+            return { ok: false, engine: 'xtts-failed',
+              error: res.error || 'XTTS produced no audio' };
+          }
+          fs.renameSync(tmpOut, outPath);
+          return { ok: true, engine: 'xtts', cached: false,
+            profileId: profile.id, path: outPath,
+            fileUrl: pathToFileURL(outPath).toString() };
+        } catch (err) {
+          try { fs.unlinkSync(tmpOut); } catch (_) {}
+          return { ok: false, engine: 'xtts-failed',
+            error: String(err && err.message || err) };
+        } finally {
+          inflight.delete(key);
+        }
+      })();
+      inflight.set(key, job);
+    }
+    const job = inflight.get(key);
+    const waitMs = typeof so.waitMs === 'number' ? so.waitMs : 1500;
+    if (waitMs <= 0) return { ok: false, pending: true, engine: 'xtts-generating' };
+    let timer = null;
+    const timeout = new Promise((resolve) => {
+      timer = setTimeout(() => resolve(
+        { ok: false, pending: true, engine: 'xtts-generating' }), waitMs);
+    });
+    const res = await Promise.race([job, timeout]);
+    clearTimeout(timer);
+    return res;
+  }
+
+  /* Pre-generate the core quip bank in the background so everyday lines
+   * are instant cache hits. Sequential on purpose: one GPU, no thrash. */
+  function pregenerate(lines, profileId) {
+    if (pregenerateInFlight) return pregenerateInFlight;
+    const clean = [...new Set((Array.isArray(lines) ? lines : [])
+      .map(speakable).filter(Boolean))].slice(0, 200);
+    pregenerateInFlight = (async () => {
+      let done = 0;
+      let failed = 0;
+      for (const line of clean) {
+        const res = await synthesize(line,
+          { profileId, waitMs: 5 * 60 * 1000 });
+        if (res.ok) done++; else failed++;
+        reportProgress({ phase: 'pregenerate',
+          pct: Math.round(((done + failed) / Math.max(1, clean.length)) * 100),
+          label: `Pre-generating voice lines… ${done + failed}/${clean.length}` });
+      }
+      reportProgress({ phase: 'done', pct: 100,
+        label: `Voice lines ready — ${done} cached${failed ? `, ${failed} failed` : ''}` });
+      return { ok: failed === 0, done, failed, total: clean.length };
+    })().finally(() => { pregenerateInFlight = null; });
+    return pregenerateInFlight;
+  }
+
+  /* ---------------- IPC ---------------- */
+  function registerIpc(ipcMain, hooks) {
+    const h = hooks || {};
+    ipcMain.handle('mocha:voice-lab-status', () => status());
+    ipcMain.handle('mocha:voice-lab-setup', async (_e, payload) => {
+      const res = await setup({ force: !!(payload && payload.force) });
+      if (h.onStatusChanged) h.onStatusChanged();
+      return res;
+    });
+    ipcMain.handle('mocha:voice-lab-create-profile', (_e, payload) => {
+      const res = createProfile(payload || {});
+      if (res.ok && h.onStatusChanged) h.onStatusChanged();
+      return res;
+    });
+    ipcMain.handle('mocha:voice-lab-set-active', (_e, payload) => {
+      const res = setActiveProfile(payload && payload.id);
+      if (res.ok) {
+        send('mocha:voice-lab-config', { refreshStatus: true });
+        if (h.onStatusChanged) h.onStatusChanged();
+        // Warm the cache with the core bank via the pet renderer, which
+        // owns the line banks (renderer/voice.js).
+        if (res.activeProfileId) send('mocha:voice-lab-pregenerate', {});
+      }
+      return res;
+    });
+    ipcMain.handle('mocha:voice-lab-delete-profile', (_e, payload) => {
+      const res = deleteProfile(payload && payload.id);
+      if (res.ok) {
+        send('mocha:voice-lab-config', { refreshStatus: true });
+        if (h.onStatusChanged) h.onStatusChanged();
+      }
+      return res;
+    });
+    ipcMain.handle('mocha:voice-lab-speak', (_e, payload) =>
+      synthesize(payload && payload.text, {
+        profileId: payload && payload.profileId,
+        waitMs: payload && typeof payload.waitMs === 'number'
+          ? payload.waitMs : 1500,
+      }));
+    ipcMain.handle('mocha:voice-lab-pregenerate', (_e, payload) =>
+      pregenerate(payload && payload.lines, payload && payload.profileId));
+    ipcMain.handle('mocha:voice-lab-open', () => {
+      if (h.openWindow) h.openWindow();
+      return { ok: true };
+    });
+  }
+
+  function dispose() {
+    if (worker && worker.proc) {
+      try { worker.proc.stdin.end(); } catch (_) {}
+      try { worker.proc.kill(); } catch (_) {}
+    }
+    worker = null;
+  }
+
+  return { status, setup, synthesize, pregenerate, createProfile,
+    setActiveProfile, deleteProfile, listProfiles, activeProfile,
+    xttsInstalled, registerIpc, dispose,
+    dirs: { labDir, profilesDir, xttsDir } };
+}
+
+module.exports = {
+  createVoiceLab,
+  MIN_REFERENCE_SEC,
+  MAX_REFERENCE_SEC,
+  _test: { speakable, slugifyProfileId, isSafeProfileId,
+    validateProfileIntake, cacheKeyFor, isWavBuffer, parseSetupLine },
+};

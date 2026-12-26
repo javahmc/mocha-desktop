@@ -1,0 +1,68 @@
+/* Mocha startup hero overlay — dark, cinematic, Y2K pink/lavender glow.
+   Transparent-friendly: if the window itself is transparent, the backdrop
+   gradient still reads as a soft dark wash; if opaque, it's the scene. */
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html, body {
+  width: 100%; height: 100%; overflow: hidden;
+  background: transparent;
+  font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+  user-select: none; -webkit-user-select: none;
+  cursor: pointer;
+}
+#stage {
+  position: fixed; inset: 0;
+  opacity: 0;
+  transition: opacity .55s ease;
+  outline: none;
+}
+#stage.visible { opacity: 1; }
+#stage.leaving { opacity: 0; transition: opacity .32s ease; pointer-events: none; }
+
+#backdrop {
+  position: absolute; inset: 0;
+  background:
+    radial-gradient(ellipse 70% 55% at 50% 62%, rgba(231, 84, 158, .28), transparent 65%),
+    radial-gradient(ellipse 55% 45% at 50% 30%, rgba(167, 139, 250, .22), transparent 70%),
+    radial-gradient(ellipse 90% 80% at 50% 50%, rgba(43, 24, 48, .72), rgba(18, 9, 24, .92) 78%);
+}
+#hero-video {
+  position: absolute; inset: 0;
+  width: 100%; height: 100%;
+  object-fit: contain;
+  opacity: 0;
+  transition: opacity .7s ease;
+  filter: drop-shadow(0 18px 48px rgba(231, 84, 158, .35));
+}
+#hero-video.playing { opacity: 1; }
+#particles { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+#vignette {
+  position: absolute; inset: 0; pointer-events: none;
+  background: radial-gradient(ellipse 75% 70% at 50% 50%, transparent 55%, rgba(10, 5, 14, .55) 100%);
+}
+
+#title-wrap {
+  position: absolute; left: 0; right: 0; bottom: 9vh;
+  text-align: center; pointer-events: none;
+  opacity: 0; transform: translateY(14px);
+  transition: opacity .8s ease .25s, transform .8s ease .25s;
+}
+#stage.visible #title-wrap { opacity: 1; transform: translateY(0); }
+#greeting {
+  color: #f5d7ea; font-size: clamp(15px, 2.2vw, 21px); font-weight: 600;
+  letter-spacing: .04em; text-shadow: 0 2px 18px rgba(0, 0, 0, .65);
+  min-height: 1.4em;
+}
+#greeting:empty { display: none; }
+#title {
+  font-size: clamp(34px, 6vw, 64px); font-weight: 800; letter-spacing: .06em;
+  background: linear-gradient(100deg, #ffd7ea, #ff8fc7 35%, #c9b8ff 65%, #a8d8ff);
+  -webkit-background-clip: text; background-clip: text; color: transparent;
+  filter: drop-shadow(0 4px 22px rgba(231, 84, 158, .45));
+}
+#skip-hint {
+  position: absolute; right: 22px; bottom: 18px;
+  color: rgba(245, 215, 234, .55); font-size: 12.5px; letter-spacing: .08em;
+  pointer-events: none;
+  opacity: 0; transition: opacity .6s ease .8s;
+}
+#stage.visible #skip-hint { opacity: 1; }

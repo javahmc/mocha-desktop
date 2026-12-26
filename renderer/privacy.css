@@ -1,0 +1,28 @@
+* { box-sizing: border-box; }
+body { margin:0; font-family:"Segoe UI",system-ui,sans-serif; background:#1a0f1e; color:#f7e8f3; }
+main { max-width:860px; margin:0 auto; padding:24px 20px 48px; }
+h1 { color:#ff9ecb; margin:0 0 6px; font-size:26px; }
+h2 { color:#ffb7d9; font-size:17px; margin:0 0 12px; }
+.lede { color:#d9b8cf; margin:0 0 16px; }
+.card { background:#2a1733; border:1px solid #4a2a57; border-radius:14px; padding:16px; margin:14px 0; }
+.master { display:flex; justify-content:space-between; align-items:center; gap:16px; border-color:#ff7ab8; }
+.fine { color:#c9a3bd; font-size:13px; margin:4px 0; }
+.row { display:flex; gap:10px; align-items:center; flex-wrap:wrap; margin:10px 0; }
+.pill { background:#3a2047; border:1px solid #5c356e; padding:5px 12px; border-radius:999px; font-size:13px; }
+.pill.on { background:#5c1f3d; border-color:#ff7ab8; color:#ffd3e8; }
+button { cursor:pointer; border-radius:10px; border:1px solid #6b407e; background:#3a2047; color:#f7e8f3; padding:8px 14px; font-size:14px; }
+button:hover { background:#4a2a57; }
+button.toggle.on { background:#c2185b; border-color:#ff7ab8; font-weight:700; }
+button.danger { border-color:#a33; }
+.sensor { display:flex; justify-content:space-between; gap:16px; align-items:flex-start; }
+.sensor + .sensor { border-top:1px solid #40254e; padding-top:14px; margin-top:14px; }
+.dot { display:inline-block; width:10px; height:10px; border-radius:50%; margin-right:8px; background:#666; vertical-align:middle; }
+.dot.live { background:#ff4d6d; box-shadow:0 0 8px #ff4d6d; }
+.dot.on { background:#ffb347; }
+.dot.off { background:#4caf7d; }
+.sensor h3 { margin:0; font-size:15px; display:inline; }
+.kv { display:flex; justify-content:space-between; gap:12px; padding:6px 0; border-bottom:1px dashed #40254e; font-size:14px; }
+.kv:last-child { border-bottom:none; }
+.kv .v { color:#ffd3e8; text-align:right; }
+input[type="time"], input[type="text"] { background:#1a0f1e; color:#f7e8f3; border:1px solid #6b407e; border-radius:8px; padding:6px 8px; }
+label.check { display:flex; gap:8px; align-items:center; padding:5px 0; font-size:14px; cursor:pointer; }
