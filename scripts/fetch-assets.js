@@ -15,7 +15,7 @@ if (fs.existsSync(path.join(assetsDir, 'idle.webm')) && fs.existsSync(path.join(
 }
 const parts = fs.readdirSync(packDir).filter((f) => f.includes('.b64')).sort();
 if (!parts.length) { console.error('[fetch-assets] no assets-pack/*.b64 found'); process.exit(1); }
-const b64 = parts.map((f) => fs.readFileSync(path.join(packDir, f), 'utf8')).join('').replace(/\s+/g, '');
+const b64 = parts.map((f) => fs.readFileSync(path.join(packDir, f), 'utf8')).join('\n').split('\n').filter((l)=>!l.startsWith('#')).join('').replace(/\s+/g, '');
 const zipPath = path.join(root, 'assets-pack.zip');
 fs.writeFileSync(zipPath, Buffer.from(b64, 'base64'));
 console.log('[fetch-assets] decoded', parts.length, 'parts ->', zipPath);
