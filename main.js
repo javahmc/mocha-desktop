@@ -1,0 +1,3685 @@
+'use strict';
+/*
+ * Mocha Desktop (floating) — Electron main process.
+ *
+ * Transparent, frameless, always-on-top desktop companion.
+ *
+ * Prompt bridge (background-first): a hidden BrowserWindow with a persisted
+ * session loads the Mocha Desktop Avatar space (config.spaceUrl). Coffee
+ * signs in once in a setup window; after that, prompts from the speech
+ * bubble are submitted into the space silently (action endpoint if
+ * discoverable from the page, else DOM automation) and replies are polled
+ * from the same hidden page and shown in the bubble. No visible browser,
+ * no paste step in normal operation, and no fake replies generated locally.
+ *
+ * Clean startup/exit: single-instance lock, state flushed synchronously on
+ * quit/session-end, tray Quit (or Ctrl+Q) fully exits with no zombies,
+ * pending prompts persist and resume polling after restart.
+ */
+const {
+  app, BrowserWindow, Tray, Menu, ipcMain, shell, session,
+  clipboard, globalShortcut, nativeImage, screen, powerMonitor, desktopCapturer, Notification,
+  dialog,
+} = require('electron');
+const { spawn } = require('child_process');
+const updater = require('./modules/updater');
+const lifecycle = require('./modules/privacy-lifecycle');
+const diagnostics = require('./modules/diagnostics');
+// Music dancing creates an AudioContext from a tray/IPC action, not a page
+// click; without this Chromium leaves it suspended. music.js also unlocks
+// on first click as a fallback.
+app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
+const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
+const https = require('https');
+
+const SIZES = {
+  S: { width: 280, height: 448 },
+  M: { width: 340, height: 544 },
+  L: { width: 420, height: 672 },
+};
+const ANIM_STATES = ['idle', 'working', 'making', 'milestone', 'waking'];
+const REPLY_TIMEOUT_MS = 10 * 60 * 1000;
+const BRIDGE_POLL_MS = 5000;
+const ACTIVITY_POLL_MS = 10000; // v2 live activity status cadence
+
+const DEFAULT_CONFIG = {
+  // URL of the Mocha Desktop Avatar space. Empty = one-time bridge setup.
+  spaceUrl: '',
+  // Optional HTTP bridge (POST /prompts, GET /replies?since=). Usually unused
+  // now that the hidden-window space bridge is the default path.
+  bridgeUrl: '',
+  repliesPath: '',               // default: <userData>/replies.json
+  size: 'M',
+  alwaysOnTop: true,
+  startWithWindows: false,
+  wander: true,                  // behavior engine on/off
+  mischief: 'normal',            // calm | normal | feral
+  screenAware: true,             // Coffee consented 2026-12-26; easy toggles everywhere
+  notifications: true,           // v2: Windows notification on unread reply (tray toggle)
+  // v3 ambient fullscreen sleep/idle mode
+  ambientRandom: true,           // random scene switching (day/night weighted)
+  ambientSleepTimerMin: 0,       // 0 = off, else 30/60/90 fade-to-black
+  ambientClock: false,           // minimal clock overlay
+  ambientWeather: true,          // hourly cached Orlando weather, no GPS (PC plugged in)
+  ambientAudio: false,           // synthesized ambient sound, off by default
+  ambientVolume: 0.5,
+  ambientParticles: true,
+  ambientParallax: true,
+  ambientDisplayId: 0,           // 0 = primary display
+  ambientScene: 'cheeks',        // last ambient scene id
+  // v4 music-reactive dancing (#1 priority, Coffee 2026-12-26)
+  musicEnabled: true,
+  autoInstallOnQuit: true,
+  fullBody: true,               // v5.2: whole body incl. legs/platforms visible (no perch crop)      // v5.2 auto-update installs on quit (tray toggle)            // dance on boot; tray Ctrl+Shift+D toggles
+  musicSource: 'system',         // system | mic | manual
+  musicSensitivity: 0.6,         // 0..1 onset threshold + bounce amplitude
+  musicManualBpm: null,
+  // v4 desktop gremlin
+  gremlinEnabled: true,
+  gremlinWindowPerch: true,      // sit on foreground window title bars
+  gremlinForegroundPollMs: 2000,
+  gremlinCatParadeOnReply: true, // cat army celebration (rate-limited)
+  // v4 voice lines + weather window
+  voiceEnabled: true,
+  voiceVolume: 0.8,
+  voiceQuietHours: true,         // silent 23:00-07:00 unless Coffee interacts
+  weatherWindow: true,           // rain-on-glass / fog heart / golden hour
+  weatherShowTemp: true,         // ambient temp chip (F and C)
+  // v5 local voice (Piper TTS + whisper.cpp STT + wake word)
+  voicePiperVoice: 'en_US-amy-medium',
+  voicePiperLengthScale: 0.95,
+  voiceSttModel: 'base.en',
+  voiceWakeWordEnabled: false,   // "Hey Mocha" mic — OFF until Coffee flips it
+  // v5.1 Voice Lab (XTTS cloned voice; consented profiles only)
+  voiceLabEnabled: true,
+  voiceLabActiveProfileId: '',   // set from the Voice Lab window
+  // v5 local brain (Ollama)
+  brainMode: 'cloud',            // cloud (bridge) | local (Ollama, labeled)
+  brainOllamaUrl: 'http://localhost:11434',
+  brainModel: '',
+  brainVisionModel: '',
+  brainLogSync: true,
+  // v5 GPU live wallpaper + face tracking
+  wallpaperGlEnabled: true,
+  wallpaperQuality: 'high',
+  wallpaperFpsCap: 60,
+  wallpaperBehindIcons: false,
+  faceTrackEnabled: false,       // session toggle only; never auto-start camera
+  // v5 local image generation (ComfyUI/A1111)
+  imageGenEnabled: true,
+  imageGenBackend: 'auto',
+  imageGenComfyUrl: 'http://127.0.0.1:8188',
+  imageGenA1111Url: 'http://127.0.0.1:7860',
+  imageGenCheckpoint: '',
+  imageGenLora: '',
+  imageGenLoraStrength: 0.8,
+  imageGenReferenceImage: '',
+  imageGenIpAdapterEnabled: false,
+  imageGenIpAdapterPreset: 'PLUS FACE (portraits)',
+  imageGenIpAdapterWeight: 0.75,
+  imageGenA1111ControlNetModel: '',
+  imageGenSteps: 28,
+  imageGenCfg: 6.5,
+  imageGenSaveToAmbient: true,
+  imageGenWorkflowPath: '',
+  // v5 playful game commentary (default OFF; hype/roasts, never coaching)
+  gameCommentaryEnabled: false,
+  gameCommentaryIntervalSec: 35,
+  gameCommentaryBackend: 'auto',
+  gameCommentaryOllamaUrl: 'http://127.0.0.1:11434',
+  gameCommentaryOllamaModel: '',
+  gameCommentaryCatParadeOnWin: true,
+  gameCommentaryMaxPerHour: 40,
+  // v5.3 Animation Studio (local ComfyUI video renders, overnight queue)
+  studioComfyUrl: 'http://127.0.0.1:8188',
+  studioBackend: 'wan',          // wan (quality) | ltx (fast)
+  studioOvernightEnabled: true,  // render queue while AFK overnight
+  studioOvernightStartHour: 23,  // local hour the overnight window opens
+  studioOvernightIdleMin: 10,    // system idle minutes before renders run
+  studioKeyColor: '#00ff00',     // solid background for chroma-key to alpha
+  // v5.3 hero startup sequence (skippable overlay on launch)
+  heroEnabled: true,
+  // v5.3 AFK super-idle: long AFK -> ambient; any input wakes her
+  afkSuperIdleEnabled: true,
+  afkSuperIdleMinutes: 90,       // 30 | 60 | 90 | 120 | 0=off
+  // v5.3 music super-idle + idle mood profiles
+  idleMood: 'auto',              // auto|dance|cozy|scenes|cheeks|off
+  musicSuperIdleMinutes: 45,     // 30|45|60|90|120|0=off continuous music + AFK
+  // v5.4 privacy dashboard / gaming perf / DND
+  privacyMasterPause: false,     // master pause-all-sensors switch
+  perfModeEnabled: true,         // fullscreen game/app -> near-zero footprint
+  dndEnabled: false,             // manual Do Not Disturb (Ctrl+Shift+Q)
+  dndScheduleEnabled: false,
+  dndStart: '22:00',
+  dndEnd: '07:00',
+  dndAutoFullscreen: true,
+  dndAutoInterview: true,
+  dndKeywords: null,             // null = lifecycle defaults
+};
+
+let win = null;          // floating pet window
+let bridgeWin = null;    // hidden space window
+let setupWin = null;     // one-time setup window
+let voiceLabWin = null;  // v5.1 Voice Lab window
+let studioWin = null;    // v5.3 Animation Studio window
+let privacyWin = null;   // v5.4 Privacy Dashboard window
+let heroWin = null;      // v5.3 hero startup overlay
+let ambientWin = null;   // v3 fullscreen ambient window
+let tray = null;
+let config = { ...DEFAULT_CONFIG };
+let state = {
+  bounds: null,
+  size: 'M',
+  alwaysOnTop: true,
+  clickThrough: false,
+  bubbleVisible: true,
+  setupDismissed: false, // don't nag with setup on every relaunch
+  unreadCount: 0,        // v2 unread-reply badge
+  recentReplies: [],     // v2 task center history (newest last, capped)
+};
+let pending = new Map();       // id -> {id, prompt, ts, baseline:[], notifiedTimeout}
+let seenReplyIds = new Set();
+let lastReplyTs = 0;
+let bridgeReady = false;
+let bridgeActionBase = null;   // discovered action endpoint base, if any
+let bridgePollTimer = null;
+let bridgeProbeTimer = null;
+let activityTimer = null;
+let activitySeeded = false; // first getstate fetch seeds dedupe, never badges old replies
+let activity = {
+  status: 'disconnected', // idle|thinking|making|happy|sleepy|syncing|disconnected
+  label: 'Disconnected',
+  presence: null,
+  bubbleMessage: null,
+  thread: [],
+  updatedAt: 0,
+};
+let quitting = false;
+/* v5.4 privacy/perf/DND runtime */
+const childRegistry = lifecycle.createProcessRegistry();
+const heldTracker = lifecycle.createHeldTracker();
+const fullscreenTracker = lifecycle.createFullscreenTracker({ enterSamples: 2, exitSamples: 3 });
+let perfActive = false;
+let perfMusicWasRunning = false;
+let dndActive = false;
+let dndReason = '';
+let dndAutoTitle = false;
+let dndTickTimer = null;
+let lastScreenCaptureAt = 0;
+let lastScreenCaptureDest = '';
+let lastGameCaptureAt = 0;
+let lastForegroundTitle = '';
+let dndPrevSize = null;
+let logger = null;
+let sessionMark = null;
+let lastSessionCrashed = false;
+let rendererRestarts = 0;
+function logsDir() { return path.join(userDataDir(), 'logs'); }
+function initDiagnostics() {
+  logger = diagnostics.createLogger({ dir: logsDir() });
+  sessionMark = diagnostics.sessionMarker(logsDir());
+  const prev = sessionMark.begin(app.getVersion());
+  lastSessionCrashed = prev.crashed;
+  logger.info('app', 'startup', { version: app.getVersion(), crashedLast: prev.crashed, crashCount: prev.crashCount });
+  process.on('uncaughtException', (err) => {
+    logger.error('main', 'uncaughtException: ' + (err && err.stack || err));
+    // Watchdog: relaunch once with backoff marker, then exit clean-ish.
+    if (prev.crashCount < 3) { try { app.relaunch(); } catch (_) {} }
+    teardownAll(); app.exit(1);
+  });
+  process.on('unhandledRejection', (err) => {
+    logger.error('main', 'unhandledRejection: ' + (err && err.stack || err));
+  });
+  app.on('child-process-gone', (_e, details) => {
+    logger.error('child-process-gone', JSON.stringify(details));
+  });
+  app.on('render-process-gone', (_e, wc, details) => {
+    logger.error('render-process-gone', JSON.stringify(details));
+    if (win && !win.isDestroyed() && wc === win.webContents && !quitting) {
+      const delay = diagnostics.watchdogDelay(rendererRestarts++);
+      if (delay == null) { logger.error('watchdog', 'renderer restart limit reached'); return; }
+      logger.warn('watchdog', `reloading pet renderer in ${delay}ms`);
+      setTimeout(() => {
+        if (win && !win.isDestroyed() && !quitting) win.webContents.reload();
+      }, delay);
+    }
+  });
+}
+function openLogs() { shell.openPath(logsDir()); }
+function copyDiagnosticBundle() {
+  const bundle = diagnostics.diagnosticBundle({
+    version: app.getVersion(), platform: process.platform, arch: process.arch,
+    config, state, logger,
+    extra: { bridgeReady, perfActive, dndActive, pending: pending.size,
+      music: musicState, updater: updater.getState().status },
+  });
+  clipboard.writeText(bundle);
+  sendRaw('mocha:status', 'Diagnostic bundle copied — paste it to Mocha, it is redacted (no secrets, no personal paths).');
+} // local only, never stored/sent (DND keyword check)
+function sensorsPaused() { return !!config.privacyMasterPause; }
+function quietMode() { return dndActive || perfActive; }
+
+/* ---------- paths ---------- */
+function userDataDir() { return app.getPath('userData'); }
+function configPath() { return path.join(userDataDir(), 'config.json'); }
+function statePath() { return path.join(userDataDir(), 'state.json'); }
+function promptsPath() { return path.join(userDataDir(), 'prompts.jsonl'); }
+function pendingPath() { return path.join(userDataDir(), 'pending.json'); }
+function repliesPath() {
+  if (config.repliesPath) {
+    return path.isAbsolute(config.repliesPath)
+      ? config.repliesPath
+      : path.join(userDataDir(), config.repliesPath);
+  }
+  return path.join(userDataDir(), 'replies.json');
+}
+function assetsDir() {
+  // Assets are unpacked from the asar (see package script) so Chromium can
+  // stream the WebM clips; resolve the real on-disk folder either way.
+  return path.join(__dirname, 'assets').replace('app.asar', 'app.asar.unpacked');
+}
+
+/* ---------- config / state / pending persistence ---------- */
+function writeJsonSync(file, obj) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const tmp = file + '.tmp';
+  fs.writeFileSync(tmp, JSON.stringify(obj, null, 2) + '\n');
+  fs.renameSync(tmp, file);
+}
+
+function loadConfig() {
+  try {
+    if (!fs.existsSync(configPath())) {
+      let seed = { ...DEFAULT_CONFIG };
+      try {
+        const bundled = JSON.parse(fs.readFileSync(path.join(__dirname, 'config.json'), 'utf8'));
+        seed = { ...seed, ...bundled };
+      } catch (_) { /* bundled defaults are optional */ }
+      writeJsonSync(configPath(), seed);
+    }
+    const parsed = JSON.parse(fs.readFileSync(configPath(), 'utf8'));
+    config = { ...DEFAULT_CONFIG, ...parsed };
+  } catch (err) {
+    console.error('[mocha] config load failed, using defaults:', err.message);
+    config = { ...DEFAULT_CONFIG };
+  }
+  if (!SIZES[config.size]) config.size = 'M';
+  config.bridgeUrl = String(config.bridgeUrl || '').replace(/\/+$/, '');
+  config.spaceUrl = String(config.spaceUrl || '').trim();
+}
+
+function saveConfig() {
+  try { writeJsonSync(configPath(), config); }
+  catch (err) { console.error('[mocha] config save failed:', err.message); }
+}
+
+function loadState() {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(statePath(), 'utf8'));
+    state = { ...state, ...parsed };
+  } catch (_) { /* first run */ }
+  if (!SIZES[state.size]) state.size = config.size;
+  if (typeof state.alwaysOnTop !== 'boolean') state.alwaysOnTop = config.alwaysOnTop;
+}
+
+function saveStateSync() {
+  try { writeJsonSync(statePath(), state); }
+  catch (err) { console.error('[mocha] state save failed:', err.message); }
+}
+
+let saveTimer = null;
+function saveState() {
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(saveStateSync, 250);
+}
+
+function savePendingSync() {
+  try { writeJsonSync(pendingPath(), [...pending.values()]); }
+  catch (err) { console.error('[mocha] pending save failed:', err.message); }
+}
+
+function loadPending() {
+  try {
+    const arr = JSON.parse(fs.readFileSync(pendingPath(), 'utf8'));
+    if (Array.isArray(arr)) {
+      for (const p of arr) {
+        if (p && p.id && p.prompt) pending.set(p.id, p);
+      }
+    }
+  } catch (_) { /* none pending */ }
+}
+
+/* ---------- pet window ---------- */
+function defaultPosition(size) {
+  return perchPosition(size);
+}
+
+function clampToWorkArea(bounds) {
+  const display = screen.getDisplayMatching(bounds);
+  const area = display.workArea;
+  // Full-body mode: the whole window (legs/platforms included) must stay
+  // on screen. With an auto-hidden taskbar workArea == bounds, so a saved
+  // position from a visible-taskbar session would hang off the bottom
+  // edge and crop her legs — clamp y so the window bottom never passes
+  // the work-area floor.
+  const maxY = config.fullBody === false
+    ? area.y + area.height - 80
+    : area.y + area.height - bounds.height;
+  return {
+    ...bounds,
+    x: Math.min(Math.max(bounds.x, area.x - bounds.width + 80), area.x + area.width - 80),
+    y: Math.min(Math.max(bounds.y, area.y), Math.max(area.y, maxY)),
+  };
+}
+
+function createWindow() {
+  const size = SIZES[state.size];
+  const pos = state.bounds && Number.isFinite(state.bounds.x)
+    ? { x: state.bounds.x, y: state.bounds.y }
+    : defaultPosition(size);
+  const bounds = clampToWorkArea({ ...pos, ...size });
+
+  win = new BrowserWindow({
+    ...bounds,
+    transparent: true,
+    frame: false,
+    resizable: false,
+    maximizable: false,
+    minimizable: false,
+    fullscreenable: false,
+    skipTaskbar: true,
+    alwaysOnTop: state.alwaysOnTop,
+    hasShadow: false,
+    backgroundColor: '#00000000',
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+    },
+  });
+  if (state.alwaysOnTop) win.setAlwaysOnTop(true, 'screen-saver');
+  win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+  win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
+
+  win.webContents.on('did-finish-load', () => {
+    if (pending.size > 0) {
+      send('mocha:restored', { pendingCount: pending.size });
+    }
+    if (!config.spaceUrl && !config.bridgeUrl) {
+      send('mocha:status',
+        'Bridge not set up yet — tray menu → "Bridge setup / reconnect" once, then prompts run silently in the background.');
+    }
+  });
+
+  win.on('moved', () => {
+    const b = win.getBounds();
+    state.bounds = { x: b.x, y: b.y };
+    saveState();
+  });
+  win.on('close', (e) => {
+    // Closing the pet only hides her to the tray; Quit is explicit.
+    if (!quitting) { e.preventDefault(); win.hide(); refreshTrayMenu(); }
+  });
+  // Windows session end / shutdown: flush everything synchronously.
+  win.on('session-end', () => { teardownAll(); });
+  win.on('closed', () => { win = null; });
+  win.on('focus', () => { if (state.bubbleVisible) markAllRead(); });
+
+  applyClickThrough();
+}
+
+function send(channel, payload) {
+  // v5.4 DND/perf gate: quips, voice and celebrations are held, counted,
+  // and summarized when DND ends. Replies/status/activity always pass.
+  if (quietMode()) {
+    if (channel === 'mocha:quip') { heldTracker.hold('quips'); return; }
+    if (channel === 'mocha:voice') { heldTracker.hold('voice'); return; }
+    if (channel === 'mocha:gremlin' && payload && payload.command === 'cat-parade') {
+      heldTracker.hold('celebrations'); return;
+    }
+    if (channel === 'mocha:animate' && payload
+        && (payload.state === 'milestone')) { heldTracker.hold('celebrations'); return; }
+  }
+  if (win && !win.isDestroyed()) win.webContents.send(channel, payload);
+}
+function sendRaw(channel, payload) {
+  if (win && !win.isDestroyed()) win.webContents.send(channel, payload);
+}
+
+function setSize(key) {
+  if (!SIZES[key] || !win) return;
+  state.size = key;
+  const b = win.getBounds();
+  const size = SIZES[key];
+  const next = clampToWorkArea({
+    x: b.x + b.width - size.width,
+    y: b.y + b.height - size.height,
+    ...size,
+  });
+  win.setBounds(next);
+  state.bounds = { x: next.x, y: next.y };
+  saveState();
+  send('mocha:size', key);
+  refreshTrayMenu();
+}
+
+function applyClickThrough() {
+  if (win && !win.isDestroyed()) {
+    win.setIgnoreMouseEvents(state.clickThrough, { forward: true });
+  }
+}
+
+function toggleClickThrough() {
+  state.clickThrough = !state.clickThrough;
+  applyClickThrough();
+  saveState();
+  send('mocha:status', state.clickThrough
+    ? 'Click-through on — clicks pass through me. Ctrl+Shift+N or the tray brings me back.'
+    : null);
+  refreshTrayMenu();
+}
+
+function toggleBubble() {
+  if (!win) return;
+  if (!win.isVisible()) {
+    win.show();
+    state.bubbleVisible = true;
+  } else {
+    state.bubbleVisible = !state.bubbleVisible;
+  }
+  saveState();
+  send('mocha:bubble', state.bubbleVisible);
+  if (state.bubbleVisible) markAllRead();
+}
+
+function showPet() {
+  if (!win) { createWindow(); return; }
+  win.show();
+  win.focus();
+  if (state.bubbleVisible) markAllRead();
+  refreshTrayMenu();
+}
+
+/* ---------- v2 activity status / unread / task center ---------- */
+const ACTIVITY_LABELS = {
+  idle: 'Idle — hanging out',
+  thinking: 'Thinking — on your prompt',
+  making: 'Making something',
+  happy: 'Happy — just replied',
+  sleepy: 'Sleepy',
+  syncing: 'Syncing with the space…',
+  disconnected: 'Disconnected — bridge not set up',
+};
+
+function taskList() {
+  const tasks = [];
+  for (const p of pending.values()) {
+    tasks.push({
+      id: p.id, prompt: p.prompt, ts: p.ts,
+      status: p.submitted ? 'on-it' : 'queued',
+      reply: null,
+    });
+  }
+  for (const r of state.recentReplies || []) {
+    tasks.push({ id: r.id, prompt: r.prompt || '', ts: r.ts, status: 'answered', reply: r.text });
+  }
+  // Merge in thread items from the space we don't already track locally.
+  const known = new Set(tasks.map((t) => t.id).filter(Boolean));
+  for (const item of activity.thread || []) {
+    if (item.id && known.has(item.id)) continue;
+    tasks.push(item);
+  }
+  return tasks.sort((a, b) => (b.ts || 0) - (a.ts || 0)).slice(0, 12);
+}
+
+function broadcastActivity() {
+  send('mocha:activity', {
+    status: activity.status,
+    label: activity.label,
+    presence: activity.presence,
+    pendingCount: pending.size,
+    unreadCount: state.unreadCount || 0,
+    tasks: taskList(),
+    updatedAt: activity.updatedAt,
+  });
+}
+
+function setActivity(status, extra = {}) {
+  activity = {
+    ...activity, ...extra,
+    status,
+    label: ACTIVITY_LABELS[status] || status,
+    updatedAt: Date.now(),
+  };
+  broadcastActivity();
+  refreshTrayMenu();
+}
+
+function updateTrayBadge() {
+  if (!tray || tray.isDestroyed()) return;
+  const n = state.unreadCount || 0;
+  tray.setToolTip(n > 0
+    ? `Mocha ☕️ — ${n} unread repl${n === 1 ? 'y' : 'ies'}! Click to read`
+    : 'Mocha ☕️ — click to show/hide, right-click for menu');
+}
+
+function markAllRead() {
+  if (!state.unreadCount) { updateTrayBadge(); return; }
+  state.unreadCount = 0;
+  saveState();
+  send('mocha:unread', { count: 0 });
+  updateTrayBadge();
+  broadcastActivity();
+  refreshTrayMenu();
+}
+
+function notifyUnread(text) {
+  if (quietMode()) { heldTracker.hold('notifications'); return; } // badge still updates silently
+  if (!config.notifications || !Notification.isSupported()) return;
+  try {
+    const n = new Notification({
+      title: 'Mocha replied ☕️',
+      body: text.length > 140 ? text.slice(0, 140) + '…' : text,
+      icon: path.join(assetsDir(), 'tray.png'),
+      silent: false,
+    });
+    n.on('click', () => {
+      showPet();
+      state.bubbleVisible = true;
+      saveState();
+      send('mocha:bubble', true);
+      markAllRead();
+    });
+    n.show();
+  } catch (err) {
+    console.error('[mocha] notification failed:', err.message);
+  }
+}
+
+/* Verified against the live Desktop Avatar space (2026-12-26): its typed
+ * RPC client POSTs {action, args} to ./actions relative to the space URL,
+ * with camelCase action names (submitPrompt {text}, getState {limit},
+ * listPendingPrompts {}, dismissPrompt {id}). The old bridge guessed
+ * actions/<lowercase> endpoints, which 404'd, then DOM automation failed
+ * to move React state — prompt never arrived. This helper is the fix. */
+const PAGE_ACTION_HELPER = `
+  const __sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const __unwrap = (d) => {
+    let cur = d;
+    for (let i = 0; i < 4 && cur && typeof cur === 'object'; i += 1) {
+      if (cur.result && typeof cur.result === 'object') { cur = cur.result; continue; }
+      if (cur.data && typeof cur.data === 'object' && !cur.prompts && !cur.presence) { cur = cur.data; continue; }
+      break;
+    }
+    return cur;
+  };
+  const __callAction = async (action, args) => {
+    const url = new URL('./actions', location.href).href;
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action, args: args || {} }),
+      credentials: 'include',
+    });
+    const data = await res.json().catch(() => null);
+    if (!res.ok) {
+      const msg = (data && (data.error && (data.error.message || data.error) || data.message)) || ('HTTP ' + res.status);
+      throw new Error(action + ' failed: ' + msg);
+    }
+    return __unwrap(data);
+  };
+  const __verifyQueued = async (text, id) => {
+    for (let attempt = 0; attempt < 4; attempt += 1) {
+      try {
+        const data = await __callAction('listPendingPrompts', {});
+        const list = (data && (data.prompts || data.pending || data.items)) || [];
+        const hit = list.find((p) => p && ((id != null && p.id === id) || p.text === text));
+        if (hit) return hit;
+      } catch (_) { /* retry below */ }
+      await __sleep(600 * (attempt + 1));
+    }
+    return null;
+  };
+`;
+
+/* Page-side getState fetch for activity: presence + thread + replies. */
+const PAGE_FETCH_STATE = `(async () => {
+  ${PAGE_ACTION_HELPER}
+  try {
+    const data = await __callAction('getState', { limit: 50 });
+    const presenceRaw = data.presence || {};
+    const thread = (data.prompts || []).map((item) => ({
+      id: item.id,
+      prompt: item.text || '',
+      reply: item.reply || null,
+      status: item.status === 'answered' ? 'answered'
+        : item.status === 'in_progress' ? 'on-it' : 'queued',
+      ts: Date.parse(item.created_at || '') || 0,
+    }));
+    const replies = thread.filter((t) => t.reply).map((t) => ({ id: t.id, text: t.reply }));
+    return {
+      ok: true, base: './actions',
+      presence: presenceRaw.animation_state || null,
+      bubbleMessage: presenceRaw.bubble_message || null,
+      thread, replies,
+    };
+  } catch (err) {
+    return { ok: false, error: String(err && err.message || err), thread: [], replies: [] };
+  }
+})()`;
+
+function presenceToStatus(presence) {
+  const p = String(presence || '').toLowerCase();
+  if (/think|working|busy/.test(p)) return 'thinking';
+  if (/mak|creat|building/.test(p)) return 'making';
+  if (/happy|milestone|celebrat|confetti/.test(p)) return 'happy';
+  if (/sleep|tired|night/.test(p)) return 'sleepy';
+  if (/idle|ready|online/.test(p)) return 'idle';
+  return null;
+}
+
+async function pollActivity() {
+  if (quitting) return;
+  if (!config.spaceUrl && !config.bridgeUrl) {
+    setActivity('disconnected');
+    return;
+  }
+  if (config.spaceUrl && (!bridgeWin || bridgeWin.isDestroyed() || !bridgeReady)) {
+    setActivity(bridgeWin ? 'syncing' : 'disconnected');
+    if (config.spaceUrl) ensureBridgeWindow();
+    return;
+  }
+  if (!config.spaceUrl) { // HTTP bridge only: presence unknown, queue is truth
+    setActivity(pending.size > 0 ? 'thinking' : 'idle');
+    return;
+  }
+  try {
+    const fetched = await bridgeWin.webContents.executeJavaScript(PAGE_FETCH_STATE, true);
+    if (!fetched || !fetched.ok) {
+      // Space page loaded but no action endpoint: presence unknown.
+      setActivity(pending.size > 0 ? 'thinking' : 'idle', { thread: activity.thread });
+      return;
+    }
+    bridgeActionBase = fetched.base;
+    const thread = fetched.thread || [];
+    const replies = fetched.replies || [];
+    if (!activitySeeded) {
+      // Seed dedupe with everything already in the thread so old replies
+      // never badge as unread on first poll / restart.
+      activitySeeded = true;
+      for (const r of replies) seenReplyIds.add(r.id || ('text:' + r.text));
+    } else {
+      for (const r of replies) {
+        const isOwnPrompt = [...pending.values()].some((p) => p.prompt === r.text);
+        if (!isOwnPrompt) deliverReply(r);
+      }
+    }
+    const threadPending = thread.some((t) => t.status !== 'answered');
+    const fromPresence = presenceToStatus(fetched.presence);
+    const status = pending.size > 0 || threadPending
+      ? (fromPresence === 'making' ? 'making' : 'thinking')
+      : (fromPresence || 'idle');
+    setActivity(status, {
+      presence: fetched.presence || null,
+      bubbleMessage: fetched.bubbleMessage || null,
+      thread,
+    });
+  } catch (_) {
+    setActivity('syncing');
+  }
+}
+
+function startActivityPolling() {
+  if (activityTimer) return;
+  activityTimer = setInterval(pollActivity, ACTIVITY_POLL_MS);
+  pollActivity();
+}
+
+function stopActivityPolling() {
+  if (activityTimer) { clearInterval(activityTimer); activityTimer = null; }
+}
+
+/* ---------- tray ---------- */
+function trayIcon() {
+  const img = nativeImage.createFromPath(path.join(assetsDir(), 'tray.png'));
+  return img.isEmpty() ? nativeImage.createEmpty() : img.resize({ width: 32, height: 32 });
+}
+
+function applyStartWithWindows() {
+  if (process.platform !== 'win32' && process.platform !== 'darwin') return;
+  try {
+    app.setLoginItemSettings({
+      openAtLogin: !!config.startWithWindows,
+      path: process.execPath,
+    });
+  } catch (err) {
+    console.error('[mocha] login item failed:', err.message);
+  }
+}
+
+function buildMenu() {
+  const visible = !!(win && win.isVisible());
+  return Menu.buildFromTemplate([
+    {
+      label: visible ? 'Hide Mocha' : 'Show Mocha',
+      click: () => {
+        if (!win) return;
+        if (win.isVisible()) win.hide(); else showPet();
+        refreshTrayMenu();
+      },
+    },
+    {
+      label: state.bubbleVisible ? 'Hide speech bubble' : 'Show speech bubble',
+      accelerator: 'Ctrl+Shift+M',
+      click: toggleBubble,
+    },
+    { type: 'separator' },
+    {
+      label: bridgeReady ? 'Bridge: connected ✓' : 'Bridge: not connected',
+      enabled: false,
+    },
+    {
+      label: 'Status: ' + activity.label,
+      enabled: false,
+    },
+    {
+      label: (state.unreadCount || 0) > 0
+        ? `Unread replies: ${state.unreadCount} (tap to read)`
+        : 'No unread replies',
+      enabled: (state.unreadCount || 0) > 0,
+      click: () => {
+        showPet();
+        state.bubbleVisible = true;
+        saveState();
+        send('mocha:bubble', true);
+        markAllRead();
+      },
+    },
+    {
+      label: 'Notify on reply (Windows notification)',
+      type: 'checkbox',
+      checked: !!config.notifications,
+      click: () => {
+        config.notifications = !config.notifications;
+        saveConfig();
+        refreshTrayMenu();
+      },
+    },
+    {
+      label: 'Voice lines (Mocha talks)',
+      type: 'checkbox',
+      checked: config.voiceEnabled !== false,
+      click: () => {
+        config.voiceEnabled = config.voiceEnabled === false;
+        saveConfig();
+        send('mocha:voice-config', { enabled: config.voiceEnabled });
+        refreshTrayMenu();
+      },
+    },
+    {
+      label: 'Voice quiet hours (11pm-7am)',
+      type: 'checkbox',
+      checked: config.voiceQuietHours !== false,
+      click: () => {
+        config.voiceQuietHours = config.voiceQuietHours === false;
+        saveConfig();
+        send('mocha:voice-config', { quietHours: config.voiceQuietHours });
+        refreshTrayMenu();
+      },
+    },
+    {
+      label: 'Weather window (rain on glass)',
+      type: 'checkbox',
+      checked: config.weatherWindow !== false,
+      click: () => {
+        config.weatherWindow = config.weatherWindow === false;
+        saveConfig();
+        send('mocha:voice-config', { weatherWindow: config.weatherWindow });
+        refreshTrayMenu();
+      },
+    },
+    {
+      label: (() => {
+        const st = voiceLocal && voiceLocal.status();
+        return st && st.piperReady
+          ? `Local voice: Piper (${st.piperVoice}) ✓`
+          : 'Set up local voice (Piper + whisper, ~320MB once)';
+      })(),
+      click: async () => {
+        if (!voiceLocal) return;
+        showPet();
+        send('mocha:status', 'Setting up local voice — downloads run once, progress here…');
+        const res = await voiceLocal.setup({
+          onProgress: (p) => send('mocha:voice-local-progress', p),
+        });
+        send('mocha:voice-local-config', { refreshStatus: true });
+        send('mocha:status', res.ok
+          ? "Local voice ready — that's my real voice now, Coffee."
+          : 'Local voice setup hiccup: ' + (res.error || 'see status')
+            + ' (helpers\\setup-voice.ps1 does the same by hand)');
+        refreshTrayMenu();
+      },
+    },
+    {
+      label: voiceWakeState.wakeListening
+        ? '“Hey Mocha” wake word (LISTENING — local only)'
+        : '“Hey Mocha” wake word (mic, local only)',
+      type: 'checkbox',
+      checked: config.voiceWakeWordEnabled === true,
+      click: () => {
+        config.voiceWakeWordEnabled = config.voiceWakeWordEnabled !== true;
+        saveConfig();
+        send('mocha:voice-local-config', { wakeEnabled: config.voiceWakeWordEnabled });
+        refreshTrayMenu();
+      },
+    },
+    {
+      label: (() => {
+        const st = voiceLab && voiceLab.status();
+        return st && st.activeProfileName
+          ? `Voice Lab — active voice: ${st.activeProfileName} ✓`
+          : 'Voice Lab — give Mocha her real voice (XTTS clone)';
+      })(),
+      click: openVoiceLab,
+    },
+    {
+      label: 'Cloned voice (Voice Lab) for voice lines',
+      type: 'checkbox',
+      checked: config.voiceLabEnabled !== false,
+      click: () => {
+        config.voiceLabEnabled = config.voiceLabEnabled === false;
+        saveConfig();
+        send('mocha:voice-lab-config', { refreshStatus: true });
+        refreshTrayMenu();
+      },
+    },
+    {
+      label: 'Animation Studio — render her animations on your GPU 🎬',
+      click: openStudio,
+    },
+    {
+      label: 'Overnight render queue (while AFK)',
+      type: 'checkbox',
+      checked: config.studioOvernightEnabled !== false,
+      click: () => {
+        config.studioOvernightEnabled = config.studioOvernightEnabled === false;
+        saveConfig();
+        refreshTrayMenu();
+      },
+    },
+    {
+      label: 'Replay hero startup ✦',
+      click: openHero,
+    },
+    {
+      label: 'Hero startup on launch',
+      type: 'checkbox',
+      checked: config.heroEnabled !== false,
+      click: () => {
+        config.heroEnabled = config.heroEnabled === false;
+        saveConfig();
+        refreshTrayMenu();
+      },
+    },
+    {
+      label: 'Local brain (Ollama)',
+      submenu: [
+        {
+          label: brainStatusCache && brainStatusCache.running
+            ? `Ollama running · ${brainStatusCache.chatModel || 'no chat model pulled'}`
+            : 'Ollama not running — click for setup guide',
+          click: async () => {
+            if (!brainLocal) return;
+            showPet();
+            brainStatusCache = await brainLocal.status();
+            if (!brainStatusCache.ready) send('mocha:status', brainStatusCache.setupGuide);
+            send('mocha:brain-config', { togglePanel: true, refreshStatus: true });
+            refreshTrayMenu();
+          },
+        },
+        {
+          label: 'Use local Mocha for prompts (offline, labeled)',
+          type: 'radio',
+          checked: config.brainMode === 'local',
+          click: () => {
+            config.brainMode = 'local'; saveConfig();
+            send('mocha:brain-config', { mode: 'local' });
+            refreshTrayMenu();
+          },
+        },
+        {
+          label: 'Use cloud Mocha for prompts (bridge, memory + tools)',
+          type: 'radio',
+          checked: config.brainMode !== 'local',
+          click: () => {
+            config.brainMode = 'cloud'; saveConfig();
+            send('mocha:brain-config', { mode: 'cloud' });
+            refreshTrayMenu();
+          },
+        },
+      ],
+    },
+    { label: 'Bridge setup / reconnect', click: openSetup },
+    { label: 'Bridge self-test', click: () => { showPet(); bridgeSelfTest(); } },
+    { label: 'Show bridge window (debug)', click: showBridgeWindow },
+    { type: 'separator' },
+    {
+      label: 'Click-through',
+      type: 'checkbox',
+      checked: state.clickThrough,
+      accelerator: 'Ctrl+Shift+N',
+      click: toggleClickThrough,
+    },
+    {
+      label: 'Always on top',
+      type: 'checkbox',
+      checked: state.alwaysOnTop,
+      click: () => {
+        state.alwaysOnTop = !state.alwaysOnTop;
+        if (win) win.setAlwaysOnTop(state.alwaysOnTop, 'screen-saver');
+        saveState();
+        refreshTrayMenu();
+      },
+    },
+    {
+      label: 'Start with Windows',
+      type: 'checkbox',
+      checked: !!config.startWithWindows,
+      click: () => {
+        config.startWithWindows = !config.startWithWindows;
+        saveConfig();
+        applyStartWithWindows();
+        refreshTrayMenu();
+      },
+    },
+    { type: 'separator' },
+    { label: 'Sit on taskbar', click: () => perchOnTaskbar(true) },
+    {
+      label: 'Full body (legs visible)',
+      type: 'checkbox',
+      checked: config.fullBody !== false,
+      click: () => {
+        config.fullBody = config.fullBody === false;
+        saveConfig();
+        perchOnTaskbar(false);
+        refreshTrayMenu();
+      },
+    },
+    { label: 'Cat parade! 🐾', click: () => { showPet(); gremlinCommand('cat-parade', { force: true }); } },
+    {
+      label: 'New outfit (local GPU) ✦',
+      click: () => { showPet(); imageGen.requestGeneration({ kind: 'outfit' }); },
+    },
+    {
+      label: 'New ambient scene (local GPU) ✦',
+      click: () => { showPet(); imageGen.requestGeneration({ kind: 'scene' }); },
+    },
+    {
+      label: 'Image gen: backend status / setup',
+      click: async () => {
+        showPet();
+        const det = await imageGen.detectBackends({ force: true });
+        send('mocha:image-gen', {
+          type: det.preferred ? 'status' : 'unavailable',
+          job: null,
+          bubble: det.preferred
+            ? (det.preferred === 'comfyui' ? 'ComfyUI' : 'A1111') + ' is awake on your GPU ✦ Ask me for a "new outfit" or "new scene".'
+            : 'No local image brain running yet — setup steps are in the bubble card.',
+          setupGuide: det.preferred ? null : imageGen.setupGuide(),
+        });
+        if (det.preferred) {
+          send('mocha:quip', (det.preferred === 'comfyui' ? 'ComfyUI' : 'A1111')
+            + ' is awake ✦ Ask me for a "new outfit" or "new scene", Coffee.');
+        }
+      },
+    },
+    { label: 'Open generated images folder', click: () => shell.openPath(path.join(userDataDir(), 'generated')) },
+    {
+      label: 'Game commentary (hype/roasts) 🎮',
+      type: 'checkbox',
+      checked: !!config.gameCommentaryEnabled,
+      click: () => {
+        config.gameCommentaryEnabled = !config.gameCommentaryEnabled;
+        saveConfig();
+        gameCommentary.refresh();
+        if (config.gameCommentaryEnabled) startForegroundPolling();
+        refreshTrayMenu();
+        send('mocha:quip', config.gameCommentaryEnabled
+          ? 'Game commentary ON. Couch mode: hype and roasts, no coaching. 🎮'
+          : 'Game commentary off. Watching quietly.');
+      },
+    },
+    {
+      label: 'Game commentary interval',
+      submenu: [20, 35, 45, 60].map((sec) => ({
+        label: 'Every ~' + sec + 's',
+        type: 'radio',
+        checked: (config.gameCommentaryIntervalSec || 35) === sec,
+        click: () => {
+          config.gameCommentaryIntervalSec = sec;
+          saveConfig();
+          gameCommentary.refresh();
+          refreshTrayMenu();
+        },
+      })),
+    },
+    {
+      label: 'Start game commentary now (manual)',
+      click: () => {
+        showPet();
+        if (!config.gameCommentaryEnabled) {
+          config.gameCommentaryEnabled = true;
+          saveConfig();
+          gameCommentary.refresh();
+          startForegroundPolling();
+          refreshTrayMenu();
+        }
+        gameCommentary.startManual();
+      },
+    },
+    { label: 'Stop manual game session', click: () => gameCommentary.stopManual() },
+    { label: 'Throw cursor toy ✦ (Ctrl+Shift+T)', click: () => { showPet(); gremlinCommand('cursor-toy'); } },
+    { label: 'Icon mischief', click: () => { showPet(); gremlinCommand('icon-mischief'); } },
+    {
+      label: 'Window-edge sitting',
+      type: 'checkbox',
+      checked: !!config.gremlinWindowPerch,
+      click: () => {
+        config.gremlinWindowPerch = !config.gremlinWindowPerch;
+        saveConfig();
+        if (config.gremlinWindowPerch) startForegroundPolling();
+        else { if (!config.gameCommentaryEnabled) stopForegroundPolling(); gremlinCommand('perch-off'); }
+        refreshTrayMenu();
+      },
+    },
+    {
+      label: 'Wander mode',
+      type: 'checkbox',
+      checked: !!config.wander,
+      click: () => {
+        config.wander = !config.wander;
+        saveConfig();
+        if (config.wander) scheduleWander();
+        else { stopBehavior(); }
+        refreshTrayMenu();
+      },
+    },
+    {
+      label: 'Mischief level',
+      submenu: [['calm', 'Calm'], ['normal', 'Normal'], ['feral', 'Feral']].map(([key, label]) => ({
+        label,
+        type: 'radio',
+        checked: config.mischief === key,
+        click: () => { config.mischief = key; saveConfig(); scheduleWander(); gremlinCommand('mischief', { level: key }); refreshTrayMenu(); },
+      })),
+    },
+    {
+      label: 'Screen-aware comments (sends screenshots to Mocha)  [Ctrl+Shift+E]',
+      type: 'checkbox',
+      checked: !!config.screenAware,
+      click: () => toggleScreenAware(),
+    },
+    {
+      label: behavior.screenPausedUntil > Date.now()
+        ? 'Screen comments paused (tap to resume)'
+        : 'Pause screen comments for 1 hour',
+      click: () => {
+        behavior.screenPausedUntil = behavior.screenPausedUntil > Date.now()
+          ? 0 : Date.now() + 60 * 60000;
+        broadcastScreenAware();
+        send('mocha:status', behavior.screenPausedUntil
+          ? 'Screen comments paused for 1 hour. No captures until then.'
+          : 'Screen comments resumed.');
+        refreshTrayMenu();
+      },
+    },
+    {
+      label: 'Size',
+      submenu: Object.keys(SIZES).map((key) => ({
+        label: { S: 'Small', M: 'Medium', L: 'Large' }[key],
+        type: 'radio',
+        checked: state.size === key,
+        click: () => setSize(key),
+      })),
+    },
+    {
+      label: 'Animation',
+      submenu: ANIM_STATES.map((s) => ({
+        label: s[0].toUpperCase() + s.slice(1),
+        click: () => send('mocha:animate', { state: s, manual: true }),
+      })),
+    },
+    {
+      label: 'Dance to music ♪',
+      submenu: [
+        {
+          label: musicState.running ? 'Dancing: ON (click to stop)' : 'Dance to music',
+          type: 'checkbox',
+          checked: !!musicState.running,
+          accelerator: 'Ctrl+Shift+D',
+          click: toggleMusicDance,
+        },
+        {
+          label: musicState.running
+            ? (musicState.dancing
+              ? `♪ ${musicState.bpm ? Math.round(musicState.bpm) + ' BPM' : 'finding the beat…'}`
+              : 'Listening for music…')
+            : 'Audio is analysed on this PC only, never recorded',
+          enabled: false,
+        },
+        { type: 'separator' },
+        ...[['system', 'System audio (loopback)'], ['mic', 'Microphone'], ['manual', 'Manual BPM / tap']]
+          .map(([key, label]) => ({
+            label,
+            type: 'radio',
+            checked: (config.musicSource || 'system') === key,
+            click: () => {
+              config.musicSource = key;
+              saveConfig();
+              if (musicState.running) send('mocha:music', { action: 'start', value: key });
+              refreshTrayMenu();
+            },
+          })),
+        {
+          label: 'Sensitivity',
+          submenu: [['Chill', 0.35], ['Normal', 0.6], ['Feral', 0.85]].map(([label, value]) => ({
+            label,
+            type: 'radio',
+            checked: Math.abs((config.musicSensitivity ?? 0.6) - value) < 0.01,
+            click: () => send('mocha:music', { action: 'sensitivity', value }),
+          })),
+        },
+        {
+          label: 'Tempo / tap panel…',
+          click: () => { showPet(); send('mocha:music', { action: 'panel' }); },
+        },
+      ],
+    },
+    { type: 'separator' },
+    {
+      label: 'Ambient Mode (fullscreen sleep scenes)',
+      submenu: [
+        {
+          label: ambientWin && !ambientWin.isDestroyed() ? 'Exit Ambient Mode' : 'Open Ambient Mode',
+          accelerator: 'Ctrl+Shift+A',
+          click: toggleAmbient,
+        },
+        {
+          label: 'Random scene switching (day/night aware)',
+          type: 'checkbox',
+          checked: !!config.ambientRandom,
+          click: () => { config.ambientRandom = !config.ambientRandom; saveConfig(); refreshTrayMenu(); },
+        },
+        {
+          label: 'Sleep timer (fade to black)',
+          submenu: [0, 30, 60, 90].map((min) => ({
+            label: min === 0 ? 'Off' : `${min} minutes`,
+            type: 'radio',
+            checked: config.ambientSleepTimerMin === min,
+            click: () => { config.ambientSleepTimerMin = min; saveConfig(); refreshTrayMenu(); },
+          })),
+        },
+        {
+          label: 'Clock overlay',
+          type: 'checkbox',
+          checked: !!config.ambientClock,
+          click: () => { config.ambientClock = !config.ambientClock; saveConfig(); refreshTrayMenu(); },
+        },
+        {
+          label: 'Orlando weather (hourly, no GPS)',
+          type: 'checkbox',
+          checked: !!config.ambientWeather,
+          click: () => { config.ambientWeather = !config.ambientWeather; saveConfig(); refreshTrayMenu(); },
+        },
+        {
+          label: 'Ambient audio (rain / cafe / night / waves)',
+          type: 'checkbox',
+          checked: !!config.ambientAudio,
+          click: () => { config.ambientAudio = !config.ambientAudio; saveConfig(); refreshTrayMenu(); },
+        },
+        {
+          label: 'Particles + mouse parallax',
+          type: 'checkbox',
+          checked: config.ambientParticles !== false,
+          click: () => {
+            const on = config.ambientParticles === false;
+            config.ambientParticles = on; config.ambientParallax = on;
+            saveConfig(); refreshTrayMenu();
+          },
+        },
+        {
+          label: 'Live wallpaper behind desktop icons (WorkerW)',
+          type: 'checkbox',
+          checked: !!config.wallpaperBehindIcons,
+          click: () => {
+            config.wallpaperBehindIcons = !config.wallpaperBehindIcons;
+            saveConfig(); refreshTrayMenu();
+            if (ambientWin && !ambientWin.isDestroyed()) {
+              closeAmbient();
+              setTimeout(openAmbient, 350); // re-create in new mode
+            }
+          },
+        },
+        {
+          label: 'GPU shader wallpaper',
+          type: 'checkbox',
+          checked: config.wallpaperGlEnabled !== false,
+          click: () => {
+            config.wallpaperGlEnabled = config.wallpaperGlEnabled === false;
+            saveConfig(); refreshTrayMenu();
+          },
+        },
+        {
+          label: 'Face tracking (webcam, local only)',
+          click: () => {
+            if (!ambientWin || ambientWin.isDestroyed()) openAmbient();
+            setTimeout(() => {
+              if (ambientWin && !ambientWin.isDestroyed()) {
+                ambientWin.webContents.send('mocha:face-toggle');
+              }
+            }, 900);
+          },
+        },
+        {
+          label: `Idle mood: ${MOOD_LABELS[config.idleMood] || MOOD_LABELS.auto} (Ctrl+Shift+I cycles)`,
+          submenu: IDLE_MOODS.map((mood) => ({
+            label: MOOD_LABELS[mood],
+            type: 'radio',
+            checked: (config.idleMood || 'auto') === mood,
+            click: () => {
+              config.idleMood = mood;
+              saveConfig();
+              showPet();
+              send('mocha:quip', `Idle mood: ${MOOD_LABELS[mood]} ✦`);
+              refreshTrayMenu();
+            },
+          })),
+        },
+        {
+          label: 'AFK super-idle → ambient (any input wakes her)',
+          type: 'checkbox',
+          checked: config.afkSuperIdleEnabled !== false && config.afkSuperIdleMinutes !== 0,
+          click: () => {
+            const on = config.afkSuperIdleEnabled === false
+              || config.afkSuperIdleMinutes === 0;
+            config.afkSuperIdleEnabled = on;
+            if (on && !config.afkSuperIdleMinutes) config.afkSuperIdleMinutes = 90;
+            saveConfig();
+            refreshTrayMenu();
+          },
+        },
+        {
+          label: 'AFK super-idle after',
+          submenu: [30, 60, 90, 120, 0].map((min) => ({
+            label: min === 0 ? 'Off' : min === 60 ? '1 hour'
+              : min === 120 ? '2 hours' : `${min} minutes`,
+            type: 'radio',
+            checked: (config.afkSuperIdleMinutes ?? 90) === min,
+            click: () => {
+              config.afkSuperIdleMinutes = min;
+              config.afkSuperIdleEnabled = min !== 0;
+              saveConfig();
+              refreshTrayMenu();
+            },
+          })),
+        },
+        {
+          label: 'Music super-idle → fullscreen dance party ♪',
+          submenu: [30, 45, 60, 90, 120, 0].map((min) => ({
+            label: min === 0 ? 'Off' : `${min} min of music + AFK`,
+            type: 'radio',
+            checked: (config.musicSuperIdleMinutes ?? 45) === min,
+            click: () => {
+              config.musicSuperIdleMinutes = min;
+              saveConfig();
+              refreshTrayMenu();
+            },
+          })),
+        },
+        {
+          label: 'Display',
+          submenu: [
+            {
+              label: 'Primary display',
+              type: 'radio',
+              checked: !config.ambientDisplayId,
+              click: () => { config.ambientDisplayId = 0; saveConfig(); refreshTrayMenu(); },
+            },
+            ...screen.getAllDisplays().map((d, i) => ({
+              label: `Display ${i + 1} (${d.bounds.width}×${d.bounds.height})`,
+              type: 'radio',
+              checked: config.ambientDisplayId === d.id,
+              click: () => { config.ambientDisplayId = d.id; saveConfig(); refreshTrayMenu(); },
+            })),
+          ],
+        },
+      ],
+    },
+    { type: 'separator' },
+    { label: 'Open Muse (manual)', click: openMuse },
+    { label: 'Open config folder', click: () => shell.openPath(userDataDir()) },
+    { type: 'separator' },
+    {
+      label: updater.getState().status === 'ready'
+        ? `Restart to update (v${updater.getState().version} ready) ✦`
+        : 'Check for updates',
+      click: () => {
+        if (updater.getState().status === 'ready') updater.restartToUpdate();
+        else updater.check(true).then(() => refreshTrayMenu());
+      },
+    },
+    {
+      label: 'Install updates on quit',
+      type: 'checkbox',
+      checked: config.autoInstallOnQuit !== false,
+      click: () => {
+        config.autoInstallOnQuit = config.autoInstallOnQuit === false;
+        saveConfig();
+        refreshTrayMenu();
+      },
+    },
+    { type: 'separator' },
+    { label: '🔒 Privacy Dashboard…', click: openPrivacy },
+    {
+      label: config.privacyMasterPause ? '▶ Resume all sensors' : '⏸ Pause ALL sensors',
+      click: () => { setPrivacyToggle('privacyMasterPause', !config.privacyMasterPause); },
+    },
+    {
+      label: dndActive ? `🌙 Do Not Disturb ON (${dndReason}) — tap to end` : '🌙 Do Not Disturb',
+      accelerator: 'Ctrl+Shift+Q',
+      click: () => setPrivacyToggle('dndEnabled', !config.dndEnabled),
+    },
+    {
+      label: perfActive ? '🎮 Gaming performance mode: ACTIVE' : 'Gaming performance mode (fullscreen)',
+      type: 'checkbox',
+      checked: config.perfModeEnabled !== false,
+      click: () => setPrivacyToggle('perfModeEnabled', config.perfModeEnabled === false),
+    },
+    { type: 'separator' },
+    { label: lastSessionCrashed ? '⚠️ Open logs (last session crashed)' : 'Open logs', click: openLogs },
+    { label: 'Copy diagnostic bundle (redacted)', click: copyDiagnosticBundle },
+    { label: 'Hide to tray', click: () => { if (win) win.hide(); refreshTrayMenu(); } },
+    { label: 'Restart Mocha', click: restartApp },
+    { label: 'Quit everything (full exit, no zombies)', click: quitApp },
+  ]);
+}
+
+function refreshTrayMenu() {
+  if (tray && !tray.isDestroyed()) tray.setContextMenu(buildMenu());
+}
+
+function createTray() {
+  if (tray && !tray.isDestroyed()) return; // never duplicate tray icons
+  tray = new Tray(trayIcon());
+  tray.setToolTip('Mocha ☕️ — click to show/hide, right-click for menu');
+  tray.on('click', () => {
+    if (!win) return;
+    if (win.isVisible()) win.hide(); else showPet();
+    refreshTrayMenu();
+  });
+  refreshTrayMenu();
+}
+
+function openMuse() {
+  // Manual fallback only — never invoked automatically on Send.
+  shell.openExternal(config.spaceUrl || 'https://muse.ai');
+}
+
+/* ---------- hidden bridge window (Desktop Avatar space) ---------- */
+/*
+ * Page-side helpers, injected via executeJavaScript. They are deliberately
+ * generic: the space's exact DOM/endpoint shape could not be verified from
+ * the build VM (no Muse login there), so discovery is defensive and every
+ * path reports failure instead of pretending.
+ */
+
+
+const PAGE_PROBE = `(() => {
+  const url = location.href;
+  const textareas = [...document.querySelectorAll('textarea')];
+  const inputs = [...document.querySelectorAll('input[type="text"], input:not([type])')];
+  const bodyText = (document.body && document.body.innerText || '').slice(0, 4000);
+  const looksLikeLogin = /\\/(login|signin|sign-in|auth)/i.test(url)
+    || (/sign in|log in/i.test(bodyText) && textareas.length === 0);
+  return {
+    url,
+    title: document.title,
+    hasTextarea: textareas.length > 0,
+    hasInput: inputs.length > 0,
+    looksLikeLogin,
+    ready: !looksLikeLogin && (textareas.length > 0 || inputs.length > 0),
+  };
+})()`;
+
+const PAGE_SNAPSHOT = `(() => {
+  const skip = /^(send|submit|open muse|mocha|idle|working|thinking|type|talk to me)/i;
+  const blocks = [...document.querySelectorAll('p, li, [class*="message"], [class*="reply"], [class*="bubble"], [class*="thread"] div')]
+    .map((el) => (el.innerText || '').trim())
+    .filter((t) => t.length >= 2 && t.length <= 4000 && !skip.test(t));
+  return [...new Set(blocks)].slice(-60);
+})()`;
+
+function pageSubmitScript(prompt) {
+  return `(async () => {
+    const prompt = ${JSON.stringify(prompt)};
+    ${PAGE_ACTION_HELPER}
+    const errors = [];
+    // 1) Real action endpoint, with queue verification + retries. Only
+    // claim success once the prompt is confirmed in listPendingPrompts.
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      try {
+        const data = await __callAction('submitPrompt', { text: prompt });
+        const id = data && data.prompt && data.prompt.id;
+        const verified = await __verifyQueued(prompt, id);
+        if (verified) return { ok: true, method: 'action-endpoint', promptId: verified.id, verified: true };
+        errors.push('submitPrompt accepted but prompt not in queue');
+      } catch (err) {
+        errors.push(String(err && err.message || err));
+      }
+      await __sleep(800 * (attempt + 1));
+    }
+    // 2) DOM fallback: real text insertion so React state actually moves.
+    try {
+      const box = document.querySelector('#mocha-prompt')
+        || [...document.querySelectorAll('textarea')].find((el) =>
+          /reply to mocha|prompt|talk|message/i.test(el.placeholder || ''));
+      if (!box) return { ok: false, error: errors.join('; ') + '; no prompt box found' };
+      box.focus();
+      box.select();
+      const inserted = document.execCommand && document.execCommand('insertText', false, prompt);
+      if (!inserted || !box.value.includes(prompt.slice(0, 40))) {
+        const proto = window.HTMLTextAreaElement.prototype;
+        Object.getOwnPropertyDescriptor(proto, 'value').set.call(box, prompt);
+        box.dispatchEvent(new InputEvent('beforeinput', { bubbles: true, inputType: 'insertText', data: prompt }));
+        box.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: prompt }));
+      }
+      await __sleep(250);
+      const sendBtn = [...document.querySelectorAll('button')].find((b) =>
+        /send prompt/i.test(b.getAttribute('aria-label') || '') || /^send/i.test((b.innerText || '').trim()));
+      if (sendBtn) sendBtn.click();
+      else box.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+      const verified = await __verifyQueued(prompt, null);
+      if (verified) return { ok: true, method: 'dom', promptId: verified.id, verified: true };
+      errors.push('DOM send did not reach the queue');
+    } catch (err) {
+      errors.push('DOM: ' + String(err && err.message || err));
+    }
+    return { ok: false, error: errors.join('; ') };
+  })()`;
+}
+
+const PAGE_FETCH_REPLIES = `(async () => {
+  ${PAGE_ACTION_HELPER}
+  try {
+    const data = await __callAction('getState', { limit: 50 });
+    const replies = (data.prompts || [])
+      .filter((p) => p.reply)
+      .map((p) => ({ id: p.id, text: p.reply }));
+    return { ok: true, base: './actions', replies };
+  } catch (err) {
+    return { ok: false, error: String(err && err.message || err), replies: [] };
+  }
+})()`;
+
+function ensureBridgeWindow() {
+  if (!config.spaceUrl) return null;
+  if (bridgeWin && !bridgeWin.isDestroyed()) return bridgeWin;
+  bridgeWin = new BrowserWindow({
+    width: 900,
+    height: 760,
+    show: false,
+    title: 'Mocha bridge (background)',
+    autoHideMenuBar: true,
+    webPreferences: {
+      partition: 'persist:mocha-bridge', // sign-in survives restarts
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+    },
+  });
+  bridgeWin.on('close', (e) => {
+    // Closing the bridge window only hides it; session + polling continue.
+    if (!quitting) { e.preventDefault(); bridgeWin.hide(); }
+  });
+  bridgeWin.on('closed', () => { bridgeWin = null; bridgeReady = false; });
+  bridgeWin.webContents.on('did-finish-load', () => probeBridge());
+  bridgeWin.loadURL(config.spaceUrl);
+  return bridgeWin;
+}
+
+async function probeBridge() {
+  if (!bridgeWin || bridgeWin.isDestroyed()) { bridgeReady = false; return false; }
+  try {
+    const probe = await bridgeWin.webContents.executeJavaScript(PAGE_PROBE, true);
+    const wasReady = bridgeReady;
+    bridgeReady = !!(probe && probe.ready);
+    if (bridgeReady && !wasReady) {
+      state.setupDismissed = true;
+      saveState();
+      send('mocha:status', 'Bridge connected — prompts now run silently in the background ☕️');
+      refreshTrayMenu();
+      pollForReplies(); // a reply may have arrived while we were closed
+      pollActivity();
+    } else if (!bridgeReady && wasReady) {
+      refreshTrayMenu();
+    }
+    return bridgeReady;
+  } catch (_) {
+    bridgeReady = false;
+    return false;
+  }
+}
+
+function showBridgeWindow() {
+  const bw = ensureBridgeWindow();
+  if (!bw) { openSetup(); return; }
+  bw.show();
+  bw.focus();
+}
+
+/* ---------- one-time setup ---------- */
+function openSetup() {
+  if (setupWin && !setupWin.isDestroyed()) { setupWin.show(); setupWin.focus(); return; }
+  setupWin = new BrowserWindow({
+    width: 540,
+    height: 640,
+    title: 'Mocha bridge setup',
+    autoHideMenuBar: true,
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+    },
+  });
+  setupWin.loadFile(path.join(__dirname, 'renderer', 'setup.html'));
+  setupWin.on('closed', () => {
+    setupWin = null;
+    state.setupDismissed = true;
+    saveState();
+  });
+}
+
+/* ---------- v5.1 Voice Lab window ---------- */
+function openVoiceLab() {
+  if (voiceLabWin && !voiceLabWin.isDestroyed()) {
+    voiceLabWin.show(); voiceLabWin.focus(); return;
+  }
+  voiceLabWin = new BrowserWindow({
+    width: 720,
+    height: 860,
+    title: 'Mocha Voice Lab',
+    autoHideMenuBar: true,
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+    },
+  });
+  voiceLabWin.loadFile(path.join(__dirname, 'renderer', 'voice-lab.html'));
+  voiceLabWin.on('closed', () => { voiceLabWin = null; });
+}
+
+/* ---------- v5.3 Animation Studio window ---------- */
+function openStudio() {
+  if (studioWin && !studioWin.isDestroyed()) {
+    studioWin.show(); studioWin.focus(); return;
+  }
+  studioWin = new BrowserWindow({
+    width: 980,
+    height: 900,
+    title: 'Mocha Animation Studio',
+    autoHideMenuBar: true,
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+    },
+  });
+  studioWin.loadFile(path.join(__dirname, 'renderer', 'studio.html'));
+  studioWin.on('closed', () => { studioWin = null; });
+}
+
+/* ---------- v5.3 hero startup overlay ----------
+ * Fullscreen-ish, skippable (click/Esc/ended/12s safety in renderer).
+ * Plays the studio-assigned startup clip; until Coffee renders one, the
+ * waking clip + steam/sparkle particles are the placeholder hero. */
+function heroClipPayload() {
+  let assignments = {};
+  try { assignments = animationStudio ? animationStudio.assignments() : {}; } catch (_) {}
+  const entry = assignments && assignments.startup;
+  const file = typeof entry === 'string' ? entry : entry && (entry.file || entry.path);
+  const toUrl = (p) => 'file:///' + String(p).replace(/\\/g, '/')
+    .split('/').map(encodeURIComponent).join('/');
+  return {
+    clipUrl: file ? toUrl(file) : null,
+    placeholder: !file,
+    placeholderUrl: toUrl(path.join(assetsDir(), 'waking.webm')),
+  };
+}
+function openHero() {
+  if (heroWin && !heroWin.isDestroyed()) { heroWin.focus(); return; }
+  const display = screen.getPrimaryDisplay();
+  heroWin = new BrowserWindow({
+    ...display.bounds,
+    frame: false,
+    fullscreen: true,
+    alwaysOnTop: true,
+    skipTaskbar: true,
+    backgroundColor: '#12060f',
+    autoHideMenuBar: true,
+    show: false,
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+    },
+  });
+  heroWin.loadFile(path.join(__dirname, 'renderer', 'hero.html'));
+  heroWin.once('ready-to-show', () => {
+    if (!heroWin || heroWin.isDestroyed()) return;
+    heroWin.show();
+    heroWin.focus();
+    heroWin.webContents.send('mocha:hero', heroClipPayload());
+  });
+  // Renderer safety timeout should end it; main-side hard cap regardless —
+  // the hero never traps Coffee on his own desktop.
+  const hardCap = setTimeout(closeHero, 20000);
+  heroWin.on('closed', () => { clearTimeout(hardCap); heroWin = null; showPet(); });
+}
+function closeHero() {
+  if (heroWin && !heroWin.isDestroyed()) heroWin.close();
+}
+ipcMain.on('mocha:hero-done', closeHero);
+
+/* ---------- prompt flow ---------- */
+function appendPromptQueue(entry) {
+  try {
+    fs.mkdirSync(userDataDir(), { recursive: true });
+    fs.appendFileSync(promptsPath(), JSON.stringify(entry) + '\n');
+  } catch (err) {
+    console.error('[mocha] prompt queue write failed:', err.message);
+  }
+}
+
+async function snapshotBaseline() {
+  if (!bridgeWin || bridgeWin.isDestroyed()) return [];
+  try {
+    return await bridgeWin.webContents.executeJavaScript(PAGE_SNAPSHOT, true) || [];
+  } catch (_) { return []; }
+}
+
+async function submitViaBridge(prompt) {
+  const bw = ensureBridgeWindow();
+  if (!bw) return { ok: false, error: 'no space URL configured' };
+  if (!bridgeReady) await probeBridge();
+  if (!bridgeReady) return { ok: false, error: 'bridge not signed in / space not loaded' };
+  try {
+    return await bw.webContents.executeJavaScript(pageSubmitScript(prompt), true);
+  } catch (err) {
+    return { ok: false, error: err.message };
+  }
+}
+
+
+/* Bridge self-test: ping getState, submit a test prompt, confirm it lands
+ * in the queue, then dismiss it so it never reaches Mocha as real work. */
+async function bridgeSelfTest() {
+  const say = (text) => send('mocha:quip', text);
+  if (!config.spaceUrl) { say('Bridge self-test: no space URL set — tray → Bridge setup first.'); return; }
+  const bw = ensureBridgeWindow();
+  if (!bridgeReady) await probeBridge();
+  if (!bridgeReady) { say('Bridge self-test: space not loaded / not signed in. Open Bridge setup and sign in.'); return; }
+  say('Bridge self-test running… pinging the space ✦');
+  try {
+    const ping = await bw.webContents.executeJavaScript(`(async () => {
+      ${PAGE_ACTION_HELPER}
+      try {
+        const data = await __callAction('getState', { limit: 5 });
+        return { ok: true, pending: data.pending_count, presence: data.presence && data.presence.animation_state };
+      } catch (err) { return { ok: false, error: String(err && err.message || err) }; }
+    })()`, true);
+    if (!ping || !ping.ok) {
+      say('Bridge self-test FAILED at ping: ' + (ping && ping.error || 'unknown') + '. Session may need re-sign-in (Bridge setup).');
+      return;
+    }
+    const testText = '[bridge self-test ' + new Date().toISOString() + '] ignore me';
+    const result = await submitViaBridge(testText);
+    if (!result || !result.ok) {
+      say('Bridge self-test FAILED at submit: ' + (result && result.error || 'unknown'));
+      return;
+    }
+    // Clean up: dismiss the test prompt from the queue.
+    await bw.webContents.executeJavaScript(`(async () => {
+      ${PAGE_ACTION_HELPER}
+      try { await __callAction('dismissPrompt', { id: ${'${result.promptId}'} }); } catch (_) {}
+      return true;
+    })()`, true).catch(() => {});
+    say('Bridge self-test PASSED ✓ ping ok, test prompt #' + result.promptId
+      + ' confirmed in queue via ' + result.method + ', then dismissed. Silent send works.');
+  } catch (err) {
+    say('Bridge self-test FAILED: ' + err.message);
+  }
+}
+
+async function postToHttpBridge(entry) {
+  const res = await fetch(config.bridgeUrl + '/prompts', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ id: entry.id, prompt: entry.prompt, ts: entry.ts }),
+    signal: AbortSignal.timeout(10000),
+  });
+  if (!res.ok) throw new Error('bridge responded ' + res.status);
+}
+
+async function pasteImageToBridge(dataUrl) {
+  if (!bridgeWin || bridgeWin.isDestroyed() || !dataUrl) return false;
+  try {
+    return await bridgeWin.webContents.executeJavaScript(`(async () => {
+      const dataUrl = ${JSON.stringify(dataUrl)};
+      const box = document.querySelector('textarea, input[type="text"], input:not([type])');
+      if (!box) return false;
+      try {
+        const blob = await (await fetch(dataUrl)).blob();
+        const file = new File([blob], 'attachment.png', { type: blob.type || 'image/png' });
+        const dt = new DataTransfer();
+        dt.items.add(file);
+        box.focus();
+        box.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true }));
+        return true;
+      } catch (_) { return false; }
+    })()`, true);
+  } catch (_) { return false; }
+}
+
+async function handlePrompt(prompt, image) {
+  let attachmentNote = '';
+  let savedAttachment = null;
+  if (image && typeof image.dataUrl === 'string' && image.dataUrl.startsWith('data:image/')) {
+    try {
+      const dir = path.join(userDataDir(), 'attachments');
+      fs.mkdirSync(dir, { recursive: true });
+      const safeName = String(image.name || 'image.png').replace(/[^\w.\- ]/g, '_').slice(0, 80);
+      const file = path.join(dir, Date.now() + '-' + safeName);
+      fs.writeFileSync(file, Buffer.from(image.dataUrl.split(',')[1] || '', 'base64'));
+      savedAttachment = file;
+    } catch (err) {
+      console.error('[mocha] attachment save failed:', err.message);
+    }
+  }
+  const entry = {
+    id: crypto.randomUUID(), prompt, ts: Date.now(), baseline: [],
+    attachment: savedAttachment, submitted: false,
+  };
+  pending.set(entry.id, entry);
+  appendPromptQueue(entry);
+  savePendingSync();
+
+  // Preferred: silent submit into the Desktop Avatar space.
+  if (config.spaceUrl) {
+    entry.baseline = await snapshotBaseline();
+    savePendingSync();
+    let pasted = false;
+    if (image && image.dataUrl) pasted = await pasteImageToBridge(image.dataUrl);
+    if (savedAttachment) {
+      attachmentNote = pasted
+        ? '\n[Image attached: ' + path.basename(savedAttachment) + ']'
+        : '\n[Image attached locally on Coffee\'s PC at ' + savedAttachment
+          + ' — the bridge could not paste it into the space, so ask Coffee to share it in chat if you need to see it.]';
+    }
+    const result = await submitViaBridge(prompt + attachmentNote);
+    if (result && result.ok) {
+      entry.submitted = true;
+      savePendingSync();
+      broadcastActivity();
+      send('mocha:prompt-ack', {
+        id: entry.id, mode: 'space-bridge', pendingCount: pending.size,
+        message: 'On it, Coffee — sent silently in the background ☕️',
+      });
+      startReplyPolling();
+      return entry.id;
+    }
+    clipboard.writeText(prompt);
+    send('mocha:prompt-ack', {
+      id: entry.id, mode: 'bridge-failed', pendingCount: pending.size,
+      message: 'I couldn\'t reach the space silently (' + (result && result.error || 'unknown') +
+        '). It did NOT reach Mocha — copied to your clipboard as a manual fallback. Tray → "Bridge self-test" diagnoses it.',
+    });
+    startReplyPolling(); // it may still land; keep watching
+    return entry.id;
+  }
+
+  // Optional HTTP bridge.
+  if (config.bridgeUrl) {
+    try {
+      await postToHttpBridge(entry);
+      send('mocha:prompt-ack', {
+        id: entry.id, mode: 'http-bridge', pendingCount: pending.size,
+        message: 'Sent to the bridge — I\'m on it, Coffee ☕️',
+      });
+    } catch (err) {
+      clipboard.writeText(prompt);
+      send('mocha:prompt-ack', {
+        id: entry.id, mode: 'bridge-error', pendingCount: pending.size,
+        message: 'Bridge didn\'t answer (' + err.message + '), so I queued it and copied it as a manual fallback.',
+      });
+    }
+    startReplyPolling();
+    return entry.id;
+  }
+
+  // Not configured: honest manual fallback, never auto-open a browser.
+  clipboard.writeText(prompt);
+  send('mocha:prompt-ack', {
+    id: entry.id, mode: 'unconfigured', pendingCount: pending.size,
+    message: 'Queued + copied as a manual fallback. Tap "Bridge setup / reconnect" in my tray menu once, and after that I\'ll handle prompts silently in the background — no browser, no pasting.',
+  });
+  return entry.id;
+}
+
+/* ---------- reply polling ---------- */
+function deliverReply(reply) {
+  if (!reply || typeof reply.text !== 'string' || !reply.text.trim()) return false;
+  const text = reply.text.trim();
+  const dedupeKey = reply.id || ('text:' + text);
+  if (seenReplyIds.has(dedupeKey)) return false;
+  seenReplyIds.add(dedupeKey);
+
+  // Match to a pending prompt: by id if given, else oldest pending.
+  let matched = reply.id ? pending.get(reply.id) : null;
+  if (!matched && pending.size > 0) matched = pending.values().next().value;
+  if (matched) pending.delete(matched.id);
+  savePendingSync();
+  if (reply.ts) lastReplyTs = Math.max(lastReplyTs, Number(reply.ts) || 0);
+
+  // v2: record for task center; unread if bubble hidden / window unfocused.
+  state.recentReplies = [...(state.recentReplies || []), {
+    id: matched ? matched.id : reply.id,
+    prompt: matched ? matched.prompt : '',
+    text, ts: Date.now(),
+  }].slice(-20);
+  const seenNow = !!(win && win.isVisible() && win.isFocused() && state.bubbleVisible);
+  if (!seenNow) {
+    state.unreadCount = (state.unreadCount || 0) + 1;
+    notifyUnread(text);
+  }
+  saveState();
+  send('mocha:reply', {
+    id: matched ? matched.id : reply.id, text,
+    pendingCount: pending.size, unreadCount: state.unreadCount || 0, seenNow,
+  });
+  gameCommentary.notifyReplyText(text);
+  send('mocha:unread', { count: state.unreadCount || 0, bounce: !seenNow });
+  updateTrayBadge();
+  setActivity(pending.size > 0 ? 'thinking' : 'happy');
+  if (pending.size === 0) stopReplyPolling();
+  return true;
+}
+
+async function pollSpaceReplies() {
+  if (!bridgeWin || bridgeWin.isDestroyed() || pending.size === 0) return;
+  try {
+    // 1) Structured state via action endpoint, if discoverable.
+    const fetched = await bridgeWin.webContents.executeJavaScript(PAGE_FETCH_REPLIES, true);
+    if (fetched && fetched.ok) {
+      bridgeActionBase = fetched.base;
+      for (const reply of fetched.replies || []) {
+        const isOwnPrompt = [...pending.values()].some((p) => p.prompt === reply.text);
+        if (!isOwnPrompt) deliverReply(reply);
+      }
+      if (pending.size === 0) return;
+    }
+    // 2) DOM thread diff against the pre-submit baseline.
+    const blocks = await bridgeWin.webContents.executeJavaScript(PAGE_SNAPSHOT, true) || [];
+    const baseline = new Set();
+    for (const p of pending.values()) (p.baseline || []).forEach((t) => baseline.add(t));
+    const prompts = new Set([...pending.values()].map((p) => p.prompt));
+    const fresh = blocks.filter((t) => !baseline.has(t) && !prompts.has(t));
+    if (fresh.length > 0) {
+      // Longest fresh block is the best reply candidate; UI chrome is short.
+      const candidate = fresh.sort((a, b) => b.length - a.length)[0];
+      if (candidate && candidate.length >= 2) deliverReply({ text: candidate });
+    }
+  } catch (_) {
+    // Page mid-navigation etc. — next poll retries.
+  }
+}
+
+async function pollHttpBridge() {
+  if (!config.bridgeUrl || pending.size === 0) return;
+  try {
+    const res = await fetch(
+      config.bridgeUrl + '/replies?since=' + encodeURIComponent(lastReplyTs),
+      { signal: AbortSignal.timeout(10000) }
+    );
+    if (!res.ok) return;
+    const data = await res.json();
+    const replies = Array.isArray(data) ? data : (data.replies || []);
+    replies.forEach(deliverReply);
+  } catch (_) { /* offline bridge: stay quiet */ }
+}
+
+function readRepliesFile() {
+  try {
+    const raw = fs.readFileSync(repliesPath(), 'utf8').trim();
+    if (!raw) return;
+    let entries;
+    try {
+      const parsed = JSON.parse(raw);
+      entries = Array.isArray(parsed) ? parsed : (parsed.replies || [parsed]);
+    } catch (_) {
+      entries = raw.split('\n').filter(Boolean).map((line) => JSON.parse(line));
+    }
+    entries.forEach(deliverReply);
+  } catch (_) { /* file may not exist yet */ }
+}
+
+function checkPendingTimeouts() {
+  const now = Date.now();
+  for (const p of pending.values()) {
+    if (!p.notifiedTimeout && now - p.ts > REPLY_TIMEOUT_MS) {
+      p.notifiedTimeout = true;
+      savePendingSync();
+      send('mocha:status',
+        'Still queued, Coffee — no reply yet after 10 minutes. I\'ll keep watching and pop it in the bubble when it lands.');
+    }
+  }
+}
+
+async function pollForReplies() {
+  if (pending.size === 0) return;
+  await pollSpaceReplies();
+  await pollHttpBridge();
+  readRepliesFile();
+  checkPendingTimeouts();
+}
+
+function startReplyPolling() {
+  if (bridgePollTimer) return;
+  bridgePollTimer = setInterval(pollForReplies, BRIDGE_POLL_MS);
+  pollForReplies();
+}
+
+function stopReplyPolling() {
+  if (bridgePollTimer) { clearInterval(bridgePollTimer); bridgePollTimer = null; }
+}
+
+/* ---------- v3 ambient fullscreen mode ---------- */
+function ambientPrefs() {
+  return {
+    random: !!config.ambientRandom,
+    sleepTimerMin: config.ambientSleepTimerMin || 0,
+    clock: !!config.ambientClock,
+    weather: !!config.ambientWeather,
+    audio: !!config.ambientAudio,
+    volume: typeof config.ambientVolume === 'number' ? config.ambientVolume : 0.5,
+    particles: config.ambientParticles !== false,
+    parallax: config.ambientParallax !== false,
+    scene: config.ambientScene || 'cheeks',
+    weatherWindow: config.weatherWindow !== false,
+    weatherShowTemp: config.weatherShowTemp !== false,
+    wallpaperGl: config.wallpaperGlEnabled !== false,
+    wallpaperQuality: config.wallpaperQuality || 'high',
+    wallpaperFpsCap: config.wallpaperFpsCap || 60,
+    behindIcons: !!config.wallpaperBehindIcons,
+    generatedScenes: imageGen.listAmbientGenerated(),
+    // v5.3 idle mood override when super-idle opened this ambient
+    ...moodAmbientPrefs(),
+  };
+}
+
+function openAmbient() {
+  if (ambientWin && !ambientWin.isDestroyed()) { ambientWin.focus(); return; }
+  const displays = screen.getAllDisplays();
+  const display = displays.find((d) => d.id === config.ambientDisplayId)
+    || screen.getPrimaryDisplay();
+  const behindIcons = !!config.wallpaperBehindIcons;
+  ambientWin = new BrowserWindow({
+    ...display.bounds,
+    frame: false,
+    fullscreen: !behindIcons,
+    skipTaskbar: behindIcons,
+    focusable: !behindIcons,
+    resizable: !behindIcons,
+    backgroundColor: '#000000',
+    autoHideMenuBar: true,
+    show: false,
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+    },
+  });
+  ambientWin.loadFile(path.join(__dirname, 'renderer', 'ambient.html'));
+  ambientWin.once('ready-to-show', async () => {
+    if (!ambientWin || ambientWin.isDestroyed()) return;
+    ambientWin.show();
+    if (behindIcons) {
+      // Live wallpaper behind icons: pet stays floating on top of her.
+      const physical = screen.dipToScreenRect
+        ? screen.dipToScreenRect(ambientWin, display.bounds)
+        : display.bounds;
+      const res = await workerw.attach(ambientWin, display.bounds,
+        { physicalBounds: physical });
+      if (!res.ok) {
+        console.warn('[workerw] fallback to fullscreen:', res.reason);
+        if (ambientWin && !ambientWin.isDestroyed()) {
+          ambientWin.setFocusable(true);
+          ambientWin.setFullScreen(true);
+          if (win && !win.isDestroyed()) win.hide();
+        }
+      } else {
+        startWallpaperCursorPoll(display);
+      }
+    } else if (win && !win.isDestroyed()) {
+      win.hide(); // pet steps aside; returns on exit
+    }
+    refreshTrayMenu();
+  });
+  ambientWin.on('closed', () => {
+    ambientWin = null;
+    superIdleAmbient = null; // manual exit also ends super-idle ownership
+    if (!quitting) showPet(); // back to floating Mocha
+    refreshTrayMenu();
+  });
+}
+
+function closeAmbient() {
+  stopWallpaperCursorPoll();
+  if (workerw.isAttached()) workerw.detachSync();
+  if (ambientWin && !ambientWin.isDestroyed()) ambientWin.close();
+}
+
+function toggleAmbient() {
+  if (ambientWin && !ambientWin.isDestroyed()) closeAmbient();
+  else openAmbient();
+}
+
+ipcMain.handle('mocha:ambient-init', () => ambientPrefs());
+ipcMain.on('mocha:ambient-exit', closeAmbient);
+ipcMain.on('mocha:ambient-input', () => {
+  // Any input in super-idle ambient wakes her (AFK module owns its wake;
+  // music-triggered dance party exits here directly).
+  if (superIdleAmbient === 'music') {
+    exitSuperIdleAmbient('input');
+    send('mocha:animate', { state: 'waking', manual: true });
+    send('mocha:quip', 'There he is ☕️ I kept the party going for you.');
+  }
+  if (typeof afkSuperIdle !== 'undefined' && afkSuperIdle.notifyInput) {
+    afkSuperIdle.notifyInput();
+  }
+});
+ipcMain.on('mocha:ambient-save', (_e, prefs) => {
+  if (!prefs || typeof prefs !== 'object') return;
+  if (typeof prefs.random === 'boolean') config.ambientRandom = prefs.random;
+  if ([0, 30, 60, 90].includes(prefs.sleepTimerMin)) config.ambientSleepTimerMin = prefs.sleepTimerMin;
+  if (typeof prefs.clock === 'boolean') config.ambientClock = prefs.clock;
+  if (typeof prefs.weather === 'boolean') config.ambientWeather = prefs.weather;
+  if (typeof prefs.audio === 'boolean') config.ambientAudio = prefs.audio;
+  if (typeof prefs.volume === 'number') config.ambientVolume = Math.min(1, Math.max(0, prefs.volume));
+  if (typeof prefs.particles === 'boolean') config.ambientParticles = prefs.particles;
+  if (typeof prefs.parallax === 'boolean') config.ambientParallax = prefs.parallax;
+  if (typeof prefs.scene === 'string') config.ambientScene = prefs.scene;
+  if (typeof prefs.weatherWindow === 'boolean') config.weatherWindow = prefs.weatherWindow;
+  if (typeof prefs.wallpaperGl === 'boolean') config.wallpaperGlEnabled = prefs.wallpaperGl;
+  if (['low', 'medium', 'high'].includes(prefs.wallpaperQuality)) config.wallpaperQuality = prefs.wallpaperQuality;
+  if (typeof prefs.wallpaperFpsCap === 'number') {
+    config.wallpaperFpsCap = Math.min(240, Math.max(12, Math.round(prefs.wallpaperFpsCap)));
+  }
+  saveConfig();
+  refreshTrayMenu();
+});
+
+
+/* ---------- v5.4 Privacy Dashboard / gaming perf / DND / lifecycle ---------- */
+function openPrivacy() {
+  if (privacyWin && !privacyWin.isDestroyed()) { privacyWin.show(); privacyWin.focus(); return; }
+  privacyWin = new BrowserWindow({
+    width: 900, height: 920, title: 'Mocha Privacy Dashboard',
+    autoHideMenuBar: true,
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true, nodeIntegration: false, sandbox: true,
+    },
+  });
+  privacyWin.loadFile(path.join(__dirname, 'renderer', 'privacy.html'));
+  privacyWin.on('closed', () => { privacyWin = null; });
+}
+
+function fmtWhen(ts) {
+  if (!ts) return 'never this session';
+  return new Date(ts).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+}
+function privacySnapshot() {
+  const paused = sensorsPaused();
+  const vl = voiceLocal ? voiceLocal.status() : {};
+  const lab = voiceLab ? voiceLab.status() : {};
+  const gc = gameCommentary.getState();
+  const brain = brainStatusCache || {};
+  const storageDefs = [
+    ['models', 'Voice/brain/face models', path.join(userDataDir(), 'models'), true],
+    ['animations', 'Animation Studio renders + queue', path.join(userDataDir(), 'animations'), true],
+    ['generated', 'Generated images', path.join(userDataDir(), 'generated'), true],
+    ['attachments', 'Prompt image attachments', path.join(userDataDir(), 'attachments'), true],
+    ['voice-profiles', 'Voice Lab profiles (consented samples)', path.join(userDataDir(), 'voice-profiles'), true],
+    ['prompts', 'Prompt log (prompts.jsonl)', promptsPath(), true],
+    ['config', 'Config + state + pending queue', userDataDir(), false],
+  ];
+  return {
+    masterPause: paused,
+    perf: { enabled: config.perfModeEnabled !== false, active: perfActive },
+    dnd: {
+      active: dndActive, reason: dndReason, manual: !!config.dndEnabled,
+      scheduleEnabled: !!config.dndScheduleEnabled,
+      start: config.dndStart || '22:00', end: config.dndEnd || '07:00',
+      dndAutoFullscreen: config.dndAutoFullscreen !== false,
+      dndAutoInterview: config.dndAutoInterview !== false,
+      held: heldTracker.snapshot(),
+    },
+    sensors: [
+      { name: '🎙️ Microphone — "Hey Mocha" wake word',
+        enabled: !paused && config.voiceWakeWordEnabled === true,
+        live: !paused && !!voiceWakeState.wakeListening,
+        detail: paused ? 'Paused by master switch. Mic is not listened to.'
+          : config.voiceWakeWordEnabled === true
+            ? 'Listening locally for "Hey Mocha". Audio is processed on this PC, never stored or sent.'
+            : 'Off. She is not listening to your mic.',
+        toggleKey: 'voiceWakeWordEnabled' },
+      { name: '📷 Webcam — face tracking',
+        enabled: !paused && !!config.faceTrackEnabled,
+        live: !paused && !!config.faceTrackEnabled,
+        detail: 'Off every session until you toggle it. Frames are processed locally, never stored or sent.',
+        toggleKey: 'faceTrackEnabled' },
+      { name: '👁️ Screen-aware screenshots',
+        enabled: !paused && !!config.screenAware,
+        live: false,
+        detail: paused ? 'Paused by master switch. No screenshots.'
+          : config.screenAware
+            ? `Peeks about every 15 min with a visible eye cue. Destination: ${config.brainMode === 'local' ? 'local Ollama vision (stays on PC)' : 'cloud Mocha via bridge (your opt-in)'}.`
+            : 'Off. No screenshots, ever, while this is off.',
+        lastActivity: lastScreenCaptureAt
+          ? `${fmtWhen(lastScreenCaptureAt)} → ${lastScreenCaptureDest}` : 'never this session',
+        toggleKey: 'screenAware' },
+      { name: '🎵 Music audio analysis (dancing)',
+        enabled: !paused && config.musicEnabled !== false && !!musicState.running,
+        live: !paused && !!musicState.running,
+        detail: 'System audio analysed locally for beats/BPM. Never recorded, stored, or transmitted.',
+        toggleKey: 'musicEnabled' },
+      { name: '🎮 Game commentary capture',
+        enabled: !paused && !!config.gameCommentaryEnabled,
+        live: !paused && !!(gc.manual || gc.active),
+        detail: config.gameCommentaryEnabled
+          ? `Screenshot every ~${config.gameCommentaryIntervalSec || 35}s while gaming. Local vision first; bridge only under your screen-aware consent.`
+          : 'Off. No game screenshots.',
+        lastActivity: fmtWhen(lastGameCaptureAt),
+        toggleKey: 'gameCommentaryEnabled' },
+      { name: '🪟 Foreground window probe',
+        enabled: !paused && (config.gremlinWindowPerch !== false || perfActive),
+        live: false,
+        detail: 'Checks foreground window size/title locally (perch, fullscreen + interview detection). Titles never stored or sent.',
+        toggleKey: 'gremlinWindowPerch' },
+    ],
+    routing: [
+      { what: 'Typed prompts', where: config.brainMode === 'local'
+        ? 'Local Ollama brain (this PC)' : 'Cloud Mocha via bridge space' },
+      { what: 'Screen-aware comments', where: config.brainMode === 'local'
+        ? 'Local vision model (stays on PC)' : 'Cloud Mocha via bridge (opt-in)' },
+      { what: 'Voice (Piper/XTTS) + dictation (whisper)', where: 'Local only' },
+      { what: 'Wake word / face tracking / music analysis', where: 'Local only, nothing stored' },
+      { what: 'Image + animation generation', where: 'Local ComfyUI on your GPU' },
+      { what: 'Weather', where: 'City-level Orlando, hourly cached, no GPS' },
+    ],
+    processes: [
+      { name: 'Ollama (local brain)', status: brain.running
+        ? 'running (yours — Mocha never kills it)' : 'not detected' },
+      { name: 'ComfyUI (image/animation)', status: 'external — start/stop it yourself; Mocha only queues jobs' },
+      { name: 'XTTS voice worker', status: lab.workerReady
+        ? `running (${lab.workerDevice || 'local'}) — killed on Quit` : 'not running' },
+      { name: 'Piper / whisper', status: vl.setupRunning ? 'setup downloading…'
+        : 'spawned per line — killed on Quit' },
+      { name: 'Mocha child processes', status: childRegistry.list().length
+        ? childRegistry.list().map((c) => `${c.label} (pid ${c.pid})`).join(', ')
+        : 'none right now' },
+      { name: 'Auto-updater', status: updater.getState().status },
+    ],
+    storage: storageDefs.map(([id, name, pth, deletable]) => ({
+      id, name, path: pth, deletable,
+      sizeLabel: lifecycle.formatBytes(lifecycle.dirSizeSync(pth)),
+    })),
+  };
+}
+
+function setPrivacyToggle(key, value) {
+  const boolKeys = ['privacyMasterPause', 'perfModeEnabled', 'dndEnabled',
+    'dndScheduleEnabled', 'dndAutoFullscreen', 'dndAutoInterview',
+    'voiceWakeWordEnabled', 'faceTrackEnabled', 'screenAware',
+    'musicEnabled', 'gameCommentaryEnabled', 'gremlinWindowPerch'];
+  if (boolKeys.includes(key)) config[key] = !!value;
+  else if (key === 'dndStart' || key === 'dndEnd') {
+    if (lifecycle.parseHHMM(value) == null) return privacySnapshot();
+    config[key] = value;
+  } else return privacySnapshot();
+  saveConfig();
+  // Apply immediately.
+  if (key === 'screenAware') { scheduleScreenAware(); broadcastScreenAware(); }
+  if (key === 'privacyMasterPause') {
+    scheduleScreenAware();
+    if (config.privacyMasterPause) {
+      sendRaw('mocha:music', { action: 'stop' });
+      gameCommentary.stop();
+      sendRaw('mocha:face-toggle', { enabled: false });
+      sendRaw('mocha:voice-local-config', { wakeEnabled: false });
+    } else {
+      if (config.gameCommentaryEnabled) gameCommentary.start();
+      sendRaw('mocha:voice-local-config', { wakeEnabled: config.voiceWakeWordEnabled === true });
+    }
+  }
+  if (key === 'voiceWakeWordEnabled') {
+    sendRaw('mocha:voice-local-config',
+      { wakeEnabled: !!value && !sensorsPaused() });
+  }
+  if (key === 'faceTrackEnabled') {
+    // Face tracking lives in ambient; toggle applies there immediately,
+    // and config keeps it off-by-default every fresh session start.
+    if (ambientWin && !ambientWin.isDestroyed()) {
+      ambientWin.webContents.send('mocha:face-toggle');
+    }
+  }
+  if (key === 'musicEnabled' && !value) sendRaw('mocha:music', { action: 'stop' });
+  if (key === 'gameCommentaryEnabled') {
+    gameCommentary.refresh();
+    if (value && !sensorsPaused()) { gameCommentary.start(); startForegroundPolling(); }
+    if (!value) gameCommentary.stop();
+  }
+  if (key === 'gremlinWindowPerch') {
+    if (value) startForegroundPolling();
+    else gremlinCommand('perch-off');
+  }
+  evaluatePerfAndDnd(true);
+  refreshTrayMenu();
+  return privacySnapshot();
+}
+ipcMain.handle('mocha:privacy-status', () => privacySnapshot());
+ipcMain.handle('mocha:privacy-set', (_e, key, value) => setPrivacyToggle(String(key), value));
+ipcMain.handle('mocha:privacy-delete', (_e, id) => {
+  const targets = {
+    models: path.join(userDataDir(), 'models'),
+    animations: path.join(userDataDir(), 'animations'),
+    generated: path.join(userDataDir(), 'generated'),
+    attachments: path.join(userDataDir(), 'attachments'),
+    'voice-profiles': path.join(userDataDir(), 'voice-profiles'),
+    prompts: promptsPath(),
+  };
+  const target = targets[String(id)];
+  if (target) {
+    try { fs.rmSync(target, { recursive: true, force: true }); } catch (_) {}
+  }
+  return privacySnapshot();
+});
+
+/* Gaming performance mode + DND evaluation (foreground samples + 30s tick). */
+function enterPerfMode() {
+  if (perfActive) return;
+  perfActive = true;
+  perfMusicWasRunning = !!musicState.running;
+  if (musicState.running) sendRaw('mocha:music', { action: 'stop' });
+  cancelMovement();
+  sendRaw('mocha:perf-mode', { active: true }); // renderer pauses clips
+  if (superIdleAmbient) exitSuperIdleAmbient('perf-mode');
+  refreshTrayMenu();
+}
+function exitPerfMode() {
+  if (!perfActive) return;
+  perfActive = false;
+  sendRaw('mocha:perf-mode', { active: false });
+  if (perfMusicWasRunning && config.musicEnabled !== false && !sensorsPaused()) {
+    sendRaw('mocha:music', { action: 'start', value: config.musicSource || 'system' });
+  }
+  perfMusicWasRunning = false;
+  scheduleWander();
+  refreshTrayMenu();
+}
+function setDnd(active, reason) {
+  if (active === dndActive) { if (active) dndReason = reason; return; }
+  dndActive = active;
+  dndReason = active ? reason : '';
+  if (active) {
+    cancelMovement();
+    sendRaw('mocha:perf-mode', { active: true, dnd: true }); // small + still
+    if (win && !win.isDestroyed() && state.size !== 'S') { dndPrevSize = state.size; setSize('S'); }
+  } else {
+    if (!perfActive) sendRaw('mocha:perf-mode', { active: false });
+    if (dndPrevSize && win && !win.isDestroyed()) { setSize(dndPrevSize); dndPrevSize = null; }
+    const summary = heldTracker.summary();
+    heldTracker.reset();
+    if (summary) sendRaw('mocha:quip', summary);
+    scheduleWander();
+  }
+  refreshTrayMenu();
+}
+function evaluatePerfAndDnd(force) {
+  if (quitting) return;
+  const fsNow = foregroundIsFullscreen()
+    && !(ambientWin && !ambientWin.isDestroyed())
+    && !(heroWin && !heroWin.isDestroyed());
+  const transition = fullscreenTracker.sample(fsNow);
+  if (config.perfModeEnabled !== false) {
+    if (transition === 'entered') enterPerfMode();
+    if (transition === 'exited') exitPerfMode();
+  } else if (perfActive) exitPerfMode();
+  dndAutoTitle = lifecycle.titleMatchesDnd(lastForegroundTitle, config);
+  let reason = '';
+  if (config.dndEnabled) reason = 'manual';
+  else if (lifecycle.scheduleActive(config, new Date())) reason = 'quiet hours';
+  else if (dndAutoTitle) reason = 'meeting/interview detected';
+  else if (config.dndAutoFullscreen !== false && fullscreenTracker.isActive()) {
+    reason = 'fullscreen';
+  }
+  setDnd(!!reason, reason);
+}
+function startDndTick() {
+  if (dndTickTimer) clearInterval(dndTickTimer);
+  dndTickTimer = setInterval(() => evaluatePerfAndDnd(), 30000);
+  if (dndTickTimer.unref) dndTickTimer.unref();
+}
+
+/* Clean close/open: one teardown path for tray Quit, Ctrl+Q, restart,
+ * Windows shutdown and session-end. Flushes everything, disposes every
+ * module, kills the whole child process tree, releases shortcuts/tray/
+ * single-instance lock. External Ollama/ComfyUI are never touched. */
+let teardownDone = false;
+function teardownAll() {
+  if (teardownDone) return;
+  teardownDone = true;
+  quitting = true;
+  flushAllSync(); // config + state + pending prompts + bounds
+  try { animationStudio.stop(); } catch (_) {} // queue persisted on disk
+  stopBehavior();
+  stopWallpaperCursorPoll();
+  if (workerw.isAttached()) workerw.detachSync();
+  if (voiceLocal) voiceLocal.dispose();
+  if (voiceLab) voiceLab.dispose();
+  if (brainLocal) brainLocal.abort();
+  try { gameCommentary.stop(); } catch (_) {}
+  try { imageGen.stop(); } catch (_) {}
+  stopSuperIdleWatchers();
+  stopForegroundPolling();
+  stopReplyPolling();
+  stopActivityPolling();
+  if (bridgeProbeTimer) { clearInterval(bridgeProbeTimer); bridgeProbeTimer = null; }
+  if (dndTickTimer) { clearInterval(dndTickTimer); dndTickTimer = null; }
+  try { fs.unwatchFile(repliesPath()); } catch (_) {}
+  globalShortcut.unregisterAll();
+  updater.dispose(); // pauses update checks; partial downloads resume next launch
+  childRegistry.killAllSync(); // XTTS/Piper/whisper/probes: whole tree, verified empty
+  if (logger) logger.info('app', 'clean shutdown');
+  if (sessionMark) sessionMark.markClean();
+  if (tray && !tray.isDestroyed()) tray.destroy();
+  tray = null;
+  for (const w of [ambientWin, setupWin, voiceLabWin, studioWin, privacyWin, heroWin, bridgeWin, win]) {
+    if (w && !w.isDestroyed()) w.destroy();
+  }
+  ambientWin = setupWin = voiceLabWin = studioWin = privacyWin = heroWin = bridgeWin = win = null;
+}
+/* quitApp/restartApp/teardownAll defined in v5.4 lifecycle block above. */
+function restartApp() {
+  flushAllSync();
+  app.relaunch();
+  quitApp();
+}
+/* Startup health check: bubble ONLY if something actually failed. */
+async function startupHealthCheck() {
+  const problems = [];
+  try { JSON.parse(fs.readFileSync(configPath(), 'utf8')); }
+  catch (_) { if (fs.existsSync(configPath())) problems.push('config file unreadable (defaults loaded)'); }
+  if (config.spaceUrl && !bridgeReady) {
+    // Give the bridge a moment; probe once more before worrying Coffee.
+    await probeBridge().catch(() => {});
+    if (!bridgeReady) problems.push('bridge not connected (tray → Bridge setup)');
+  }
+  if (config.brainMode === 'local' && brainLocal) {
+    const st = await brainLocal.status().catch(() => null);
+    if (!st || !st.running) problems.push('local brain (Ollama) not reachable');
+  }
+  if (problems.length && !quietMode()) {
+    sendRaw('mocha:status', 'Startup check: ' + problems.join('; ') + '. Everything else resumed fine ☕️');
+  }
+  return problems;
+}
+
+/* ---------- clean exit ---------- */
+function flushAllSync() {
+  if (win && !win.isDestroyed()) {
+    const b = win.getBounds();
+    state.bounds = { x: b.x, y: b.y };
+  }
+  saveStateSync();
+  savePendingSync();
+  saveConfig();
+}
+
+function quitApp() {
+  if (quitting) return;
+  quitting = true;
+  flushAllSync();
+  stopBehavior();
+  stopWallpaperCursorPoll();
+  if (workerw.isAttached()) workerw.detachSync();
+  if (voiceLocal) voiceLocal.dispose();
+  if (voiceLab) voiceLab.dispose();
+  if (brainLocal) brainLocal.abort();
+  gameCommentary.stop();
+  imageGen.stop();
+  stopSuperIdleWatchers();
+  stopForegroundPolling();
+  stopReplyPolling();
+  stopActivityPolling();
+  if (bridgeProbeTimer) { clearInterval(bridgeProbeTimer); bridgeProbeTimer = null; }
+  try { fs.unwatchFile(repliesPath()); } catch (_) {}
+  globalShortcut.unregisterAll();
+  updater.dispose();
+  if (tray && !tray.isDestroyed()) tray.destroy();
+  tray = null;
+  for (const w of [ambientWin, setupWin, voiceLabWin, studioWin, heroWin, bridgeWin, win]) {
+    if (w && !w.isDestroyed()) w.destroy();
+  }
+  ambientWin = setupWin = voiceLabWin = studioWin = heroWin = bridgeWin = win = null;
+  app.quit();
+}
+
+
+/* ---------- v4 music-reactive dancing ----------
+ * Renderer asks getDisplayMedia({audio:true, video:true}); this handler
+ * answers silently with primary screen + WASAPI loopback (Windows).
+ * music.js stops the video track immediately and analyses audio locally
+ * only — never recorded, stored, or transmitted. No loopback -> video-only
+ * on purpose, renderer detects no-audio-track and offers mic/manual.
+ */
+let musicState = { running: false, mode: 'off', dancing: false, bpm: null };
+
+function installMusicCapture() {
+  session.defaultSession.setDisplayMediaRequestHandler(async (_request, callback) => {
+    try {
+      const sources = await desktopCapturer.getSources({ types: ['screen'] });
+      if (!sources.length) return callback({});
+      const primaryId = String(screen.getPrimaryDisplay().id);
+      const source = sources.find((x) => String(x.display_id) === primaryId) || sources[0];
+      if (process.platform === 'win32') callback({ video: source, audio: 'loopback' });
+      else callback({ video: source });
+    } catch (err) {
+      console.error('[mocha] music capture handler failed:', err.message);
+      callback({});
+    }
+  }, { useSystemPicker: false });
+  // Microphone fallback permission: pet window only. Bridge window is on
+  // its own persisted session partition and unaffected.
+  session.defaultSession.setPermissionRequestHandler((webContents, permission, cb) => {
+    cb(permission === 'media' && (
+      (!!win && webContents === win.webContents)
+      || (!!ambientWin && webContents === ambientWin.webContents)
+      || (!!voiceLabWin && webContents === voiceLabWin.webContents)));
+  });
+}
+
+function toggleMusicDance() {
+  if (musicState.running) {
+    send('mocha:music', { action: 'stop' });
+  } else {
+    showPet();
+    send('mocha:music', { action: 'start', value: config.musicSource || 'system' });
+  }
+}
+
+/* ---------- v4 desktop gremlin: foreground window + movement IPC ---------- */
+let gremlinFgTimer = null;
+let gremlinFgProc = null;
+let gremlinFgInFlight = false;
+
+function foregroundHelperPath() {
+  return path.join(__dirname, 'helpers', 'foreground-window.ps1')
+    .replace('app.asar', 'app.asar.unpacked');
+}
+
+function pollForegroundWindow() {
+  if (quitting) return;
+  if (!config.gremlinWindowPerch && !config.gameCommentaryEnabled
+      && config.afkSuperIdleEnabled === false && !(config.musicSuperIdleMinutes > 0)
+      && config.perfModeEnabled === false && !config.dndAutoFullscreen
+      && !config.dndAutoInterview) return;
+  if (process.platform !== 'win32') return;
+  if (!win || win.isDestroyed() || !win.isVisible()) return;
+  if (ambientWin && !ambientWin.isDestroyed()) return;
+  if (gremlinFgInFlight) return;
+  gremlinFgInFlight = true;
+  let out = '';
+  const proc = spawn('powershell.exe', [
+    '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
+    '-File', foregroundHelperPath(),
+  ], { windowsHide: true });
+  gremlinFgProc = childRegistry.register(proc, 'foreground-window probe');
+  const killTimer = setTimeout(() => { try { proc.kill(); } catch (_) {} }, 1800);
+  proc.stdout.on('data', (d) => { out += d; });
+  proc.on('error', () => { clearTimeout(killTimer); gremlinFgInFlight = false; });
+  proc.on('close', () => {
+    clearTimeout(killTimer);
+    gremlinFgInFlight = false;
+    if (gremlinFgProc === proc) gremlinFgProc = null;
+    try {
+      const line = out.trim().split(/\r?\n/).filter(Boolean).pop();
+      if (!line) return;
+      const raw = JSON.parse(line);
+      let rect = { x: raw.x, y: raw.y, width: raw.width, height: raw.height };
+      if (screen.screenToDipRect) rect = screen.screenToDipRect(null, rect);
+      lastForegroundRect = rect; // geometry only, for fullscreen heuristic
+      lastForegroundTitle = String(raw.title || ''); // local-only DND check
+      evaluatePerfAndDnd();
+      // Title stays on this PC: renderer only, never logged or sent anywhere.
+      gameCommentary.notifyForegroundWindow(raw); // title stays on this PC
+      send('mocha:foreground-window', { ...raw, ...rect });
+    } catch (_) { /* one bad sample is fine; next poll retries */ }
+  });
+}
+
+function startForegroundPolling() {
+  stopForegroundPolling();
+  if (!config.gremlinWindowPerch && !config.gameCommentaryEnabled
+      && config.afkSuperIdleEnabled === false && !(config.musicSuperIdleMinutes > 0)
+      && config.perfModeEnabled === false && !config.dndAutoFullscreen
+      && !config.dndAutoInterview) return;
+  gremlinFgTimer = setInterval(pollForegroundWindow,
+    Math.max(1000, config.gremlinForegroundPollMs || 2000));
+  pollForegroundWindow();
+}
+
+function stopForegroundPolling() {
+  if (gremlinFgTimer) { clearInterval(gremlinFgTimer); gremlinFgTimer = null; }
+  if (gremlinFgProc) { try { gremlinFgProc.kill(); } catch (_) {} gremlinFgProc = null; }
+  gremlinFgInFlight = false;
+}
+
+function gremlinCommand(command, detail) {
+  send('mocha:gremlin', { command, ...(detail || {}) });
+}
+
+
+/* ---------- v5 hardware wave: local voice/brain, image gen, game commentary ---------- */
+const { createVoiceLocal } = require('./modules/voice-local');
+const { createVoiceLab } = require('./modules/voice-lab');
+const { createBrainLocal } = require('./modules/brain-local');
+const { createImageGen, registerImageGenIpc } = require('./modules/image-gen');
+const {
+  createGameCommentary, registerGameCommentaryIpc, makeDesktopCapturerCapture,
+} = require('./modules/game-commentary');
+const workerw = require('./modules/wallpaper-workerw');
+let voiceLocal = null;
+let voiceLab = null;
+let brainLocal = null;
+let voiceWakeState = { wakeEnabled: false, wakeListening: false };
+let brainStatusCache = null;
+let wallpaperCursorTimer = null;
+
+function initLocalModules() {
+  voiceLocal = createVoiceLocal({ userDataDir: userDataDir(), getConfig: () => config });
+  voiceLab = createVoiceLab({
+    userDataDir: userDataDir(),
+    getConfig: () => config,
+    setConfig: (patch) => { Object.assign(config, patch); saveConfig(); },
+    send,
+    helpersDir: path.join(__dirname, 'helpers'),
+  });
+  voiceLab.registerIpc(ipcMain, {
+    openWindow: openVoiceLab,
+    onStatusChanged: () => refreshTrayMenu(),
+  });
+  brainLocal = createBrainLocal({ userDataDir: userDataDir(), getConfig: () => config });
+  voiceLocal.registerIpc(ipcMain, send, {
+    onWake: () => {
+      showPet();
+      state.bubbleVisible = true;
+      saveState();
+      send('mocha:bubble', true);
+      send('mocha:voice', { event: 'welcomeBack', userInitiated: true });
+      refreshTrayMenu();
+    },
+    onState: (s) => {
+      const changed = s.wakeListening !== voiceWakeState.wakeListening;
+      voiceWakeState = s;
+      if (changed) refreshTrayMenu();
+    },
+  });
+  brainLocal.registerIpc(ipcMain, send);
+  brainLocal.status().then((st) => { brainStatusCache = st; refreshTrayMenu(); }).catch(() => {});
+}
+
+const imageGen = createImageGen({
+  getConfig: () => config,
+  userDataDir,
+  send,
+  say: (text) => send('mocha:quip', text),
+});
+registerImageGenIpc(ipcMain, imageGen, {
+  openFolder: () => shell.openPath(path.join(userDataDir(), 'generated')),
+});
+
+const gameCommentary = createGameCommentary({
+  getConfig: () => config,
+  send,
+  say: (text) => send('mocha:quip', text),
+  catParade: (reason) => { showPet(); gremlinCommand('cat-parade', { reason }); },
+  captureScreenshot: async () => {
+    if (sensorsPaused() || quietMode()) return null;
+    lastGameCaptureAt = Date.now();
+    return makeDesktopCapturerCapture(desktopCapturer, screen)();
+  },
+  submitBridgePrompt: (prompt, dataUrl) =>
+    handlePrompt(prompt, { name: 'game-commentary.png', dataUrl }),
+  isTyping: () => behavior.typing,
+  isBridgeReady: () => bridgeReady,
+  isAmbientOpen: () => !!(ambientWin && !ambientWin.isDestroyed()),
+  displaySize: () => {
+    const d = screen.getPrimaryDisplay();
+    return { width: d.size.width * d.scaleFactor, height: d.size.height * d.scaleFactor };
+  },
+});
+registerGameCommentaryIpc(ipcMain, gameCommentary);
+
+/* ---------- v5.3 Animation Studio + AFK super-idle + idle moods ----------
+ * Studio renders run on Coffee's own GPU via ComfyUI (Wan 2.2 / LTX),
+ * queued overnight while AFK. AFK super-idle: long no-input -> ambient.
+ * Music super-idle: long continuous music + AFK -> fullscreen dance party.
+ * Idle mood profiles decide which ambient she slips into; manual mood
+ * overrides auto until changed (tray or Ctrl+Shift+I). */
+const { createAnimationStudio, registerAnimationStudioIpc } =
+  require('./modules/animation-studio');
+const { createAfkSuperIdle } = require('./modules/afk-super-idle');
+
+let lastForegroundRect = null; // for fullscreen-app heuristic (title never stored)
+let musicContinuousSince = 0;  // epoch ms music started dancing continuously
+let musicGapSince = 0;         // tolerate brief non-dancing gaps (track changes)
+let superIdleAmbient = null;   // 'afk' | 'music' | null — ambient WE opened
+let superIdleTimer = null;
+
+function foregroundIsFullscreen() {
+  if (!lastForegroundRect) return false;
+  const b = screen.getPrimaryDisplay().bounds;
+  const r = lastForegroundRect;
+  return r.width >= b.width * 0.98 && r.height >= b.height * 0.98;
+}
+function userBusyReason() {
+  if (behavior.typing) return 'typing';
+  if (pending.size > 0) return 'prompt pending';
+  const gc = gameCommentary.getState();
+  if (gc && (gc.manual || gc.active)) return 'game commentary session';
+  if (foregroundIsFullscreen()) return 'fullscreen app/game';
+  return null;
+}
+function systemIdleSeconds() {
+  try { return powerMonitor.getSystemIdleTime(); } catch (_) { return 0; }
+}
+
+const animationStudio = createAnimationStudio({
+  getConfig: () => config,
+  setConfig: (patch) => { Object.assign(config, patch); saveConfig(); },
+  userDataDir,
+  send: (channel, payload) => {
+    send(channel, payload); // pet renderer (assignments)
+    if (studioWin && !studioWin.isDestroyed()) {
+      studioWin.webContents.send(channel, payload);
+    }
+  },
+  say: (text) => send('mocha:quip', text),
+  assetsDir: assetsDir(),
+  getIdleSeconds: systemIdleSeconds,
+  isUserBusy: () => !!userBusyReason(),
+});
+registerAnimationStudioIpc(ipcMain, animationStudio, {
+  openWindow: openStudio,
+  openFolder: () => shell.openPath(path.join(userDataDir(), 'animations')),
+  pickReferenceFile: async () => {
+    const res = await dialog.showOpenDialog(studioWin || win, {
+      title: 'Pick a reference image of Mocha',
+      properties: ['openFile'],
+      filters: [{ name: 'Images', extensions: ['png', 'jpg', 'jpeg', 'webp'] }],
+    });
+    return res.canceled || !res.filePaths.length ? null : res.filePaths[0];
+  },
+});
+
+/* Idle mood profiles: which ambient she slips into when super-idle fires. */
+const IDLE_MOODS = ['auto', 'dance', 'cozy', 'scenes', 'cheeks', 'off'];
+const MOOD_LABELS = {
+  auto: 'Auto (context decides)',
+  dance: 'Dance Party ♪',
+  cozy: 'Cozy / Sleepy',
+  scenes: 'Ambient Scenes',
+  cheeks: 'Cheeks Squished',
+  off: 'Off (never auto-ambient)',
+};
+function musicContinuousMinutes() {
+  return musicContinuousSince
+    ? (Date.now() - musicContinuousSince) / 60000 : 0;
+}
+function effectiveMood(trigger) {
+  const mood = IDLE_MOODS.includes(config.idleMood) ? config.idleMood : 'auto';
+  if (mood !== 'auto') return mood;
+  if (trigger === 'music') return 'dance';
+  const need = config.musicSuperIdleMinutes || 0;
+  if (need > 0 && musicState.dancing && musicContinuousMinutes() >= need) {
+    return 'dance';
+  }
+  return 'cozy';
+}
+/* Ambient prefs override for the active super-idle mood (read by
+ * ambientPrefs()); manual Ambient Mode keeps Coffee's normal prefs. */
+function moodAmbientPrefs() {
+  if (!superIdleAmbient) return {};
+  const mood = effectiveMood(superIdleAmbient);
+  switch (mood) {
+    case 'dance':
+      return { mood, superIdle: true, moodScene: 'dance', moodLock: true, random: false,
+        particles: true, sleepTimerMin: 0 };
+    case 'cozy':
+      return { mood, superIdle: true, moodScene: '', moodLock: false, random: true };
+    case 'scenes':
+      return { mood, superIdle: true, moodScene: '', moodLock: false, random: true };
+    case 'cheeks':
+      return { mood, superIdle: true, moodScene: 'cheeks', moodLock: true, random: false };
+    default:
+      return { mood };
+  }
+}
+function enterSuperIdleAmbient(trigger) {
+  if (ambientWin && !ambientWin.isDestroyed()) return false;
+  if (effectiveMood(trigger) === 'off') return false;
+  superIdleAmbient = trigger;
+  openAmbient();
+  refreshTrayMenu();
+  return true;
+}
+function exitSuperIdleAmbient(reason) {
+  if (!superIdleAmbient) return;
+  superIdleAmbient = null;
+  closeAmbient(); // ambient 'closed' handler returns the floating pet
+  refreshTrayMenu();
+}
+
+const afkSuperIdle = createAfkSuperIdle({
+  getConfig: () => config,
+  setConfig: (patch) => { Object.assign(config, patch); saveConfig(); },
+  powerMonitor,
+  enterAmbient: () => enterSuperIdleAmbient('afk'),
+  exitAmbient: () => exitSuperIdleAmbient('afk-wake'),
+  isAmbientOpen: () => !!(ambientWin && !ambientWin.isDestroyed()),
+  isBusy: () => {
+    const reason = userBusyReason();
+    if (reason) return { busy: true, reason };
+    // Music dancing is NOT busy for AFK: auto mood turns it into the
+    // dance party instead of sleepy ambient. Manual cozy/scenes/cheeks
+    // still respect "never interrupt the dance".
+    if (musicState.dancing && effectiveMood('afk') !== 'dance') {
+      return { busy: true, reason: 'music dancing' };
+    }
+    if (effectiveMood('afk') === 'off') return { busy: true, reason: 'mood off' };
+    return { busy: false };
+  },
+  send,
+  say: (text) => send('mocha:quip', text),
+});
+
+/* Music super-idle + wake watcher (30s tick):
+ * - continuous dancing >= musicSuperIdleMinutes AND system idle >= 5 min
+ *   AND not busy AND mood allows -> fullscreen dance party.
+ * - while super-idle ambient is up: any input (idle resets) wakes her;
+ *   music stopping exits a music-triggered dance party gracefully. */
+function superIdleTick() {
+  if (quitting || perfActive || dndActive) return;
+  const idleSec = systemIdleSeconds();
+  if (superIdleAmbient) {
+    // AFK-triggered ambient wake is owned by the afk module (its own
+    // welcome stretch/quip + cooldown); this watcher owns music-triggered.
+    if (superIdleAmbient === 'music' && idleSec < 5) { // input happened
+      exitSuperIdleAmbient('input');
+      if (afkSuperIdle.notifyInput) afkSuperIdle.notifyInput();
+      send('mocha:animate', { state: 'waking', manual: true });
+      send('mocha:quip', 'There he is ☕️ I kept the party going for you.');
+      return;
+    }
+    if (superIdleAmbient === 'music' && !musicState.dancing
+        && musicGapSince && Date.now() - musicGapSince > 120000) {
+      exitSuperIdleAmbient('music-stopped');
+      send('mocha:quip', 'Music stopped, party paused. I\'m right here ☕️');
+    }
+    return;
+  }
+  const needMin = config.musicSuperIdleMinutes || 0;
+  if (needMin <= 0 || !musicState.dancing) return;
+  if (musicContinuousMinutes() < needMin) return;
+  if (idleSec < 300) return; // Coffee is around; pet dance is enough
+  if (userBusyReason()) return;
+  if (ambientWin && !ambientWin.isDestroyed()) return;
+  if (effectiveMood('music') !== 'dance') return;
+  send('mocha:quip', 'Music\'s been going a while… taking this fullscreen ♪');
+  enterSuperIdleAmbient('music');
+}
+function startSuperIdleWatchers() {
+  if (superIdleTimer) clearInterval(superIdleTimer);
+  superIdleTimer = setInterval(superIdleTick, 30000);
+  if (afkSuperIdle.start) afkSuperIdle.start();
+  if (animationStudio.start) animationStudio.start(); // overnight scheduler
+}
+function stopSuperIdleWatchers() {
+  if (superIdleTimer) { clearInterval(superIdleTimer); superIdleTimer = null; }
+  if (afkSuperIdle.stop) afkSuperIdle.stop();
+  if (animationStudio.stop) animationStudio.stop();
+}
+function cycleIdleMood() {
+  const cur = IDLE_MOODS.includes(config.idleMood) ? config.idleMood : 'auto';
+  const next = IDLE_MOODS[(IDLE_MOODS.indexOf(cur) + 1) % IDLE_MOODS.length];
+  config.idleMood = next;
+  saveConfig();
+  showPet();
+  send('mocha:quip', `Idle mood: ${MOOD_LABELS[next]} ✦`);
+  refreshTrayMenu();
+}
+
+ipcMain.on('mocha:game-commentary-set-enabled', (_e, enabled) => {
+  config.gameCommentaryEnabled = !!enabled;
+  saveConfig();
+  gameCommentary.refresh();
+  if (config.gameCommentaryEnabled) startForegroundPolling();
+  refreshTrayMenu();
+});
+ipcMain.on('mocha:brain-save', (_e, patch) => {
+  if (!patch || typeof patch !== 'object') return;
+  if (['cloud', 'local'].includes(patch.brainMode)) config.brainMode = patch.brainMode;
+  if (typeof patch.brainModel === 'string') config.brainModel = patch.brainModel;
+  if (typeof patch.brainVisionModel === 'string') config.brainVisionModel = patch.brainVisionModel;
+  saveConfig();
+  refreshTrayMenu();
+});
+ipcMain.on('mocha:music-energy', (_e, energy) => {
+  if (ambientWin && !ambientWin.isDestroyed()) {
+    ambientWin.webContents.send('mocha:wallpaper-music', energy);
+  }
+});
+
+/* Face-tracking model first-run download (~14MB, hash-verified, local only). */
+const FACE_MODEL_FILES = [
+  ['vision_bundle.mjs',
+   'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs'],
+  ['wasm/vision_wasm_internal.js',
+   'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm/vision_wasm_internal.js'],
+  ['wasm/vision_wasm_internal.wasm',
+   'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm/vision_wasm_internal.wasm'],
+  ['face_landmarker.task',
+   'https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task'],
+];
+const FACE_MODEL_SHA256 =
+  '64184e229b263107bc2b804c6625db1341ff2bb731874b0bcc2fe6544e0bc9ff';
+function downloadFile(url, dest, onBytes) {
+  return new Promise((resolve, reject) => {
+    https.get(url, (res) => {
+      if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
+        res.resume();
+        return resolve(downloadFile(res.headers.location, dest, onBytes));
+      }
+      if (res.statusCode !== 200) {
+        res.resume();
+        return reject(new Error('HTTP ' + res.statusCode + ' for ' + url));
+      }
+      const total = Number(res.headers['content-length']) || 0;
+      let seen = 0;
+      const out = fs.createWriteStream(dest + '.part');
+      res.on('data', (chunk) => { seen += chunk.length; onBytes(seen, total); });
+      res.pipe(out);
+      out.on('finish', () => out.close(() => {
+        fs.renameSync(dest + '.part', dest);
+        resolve();
+      }));
+      out.on('error', reject);
+      res.on('error', reject);
+    }).on('error', reject);
+  });
+}
+ipcMain.handle('mocha:face-model-ensure', async (event) => {
+  const dir = path.join(userDataDir(), 'models', 'mediapipe');
+  fs.mkdirSync(path.join(dir, 'wasm'), { recursive: true });
+  let done = 0;
+  for (const [rel, url] of FACE_MODEL_FILES) {
+    const dest = path.join(dir, rel);
+    if (fs.existsSync(dest) && fs.statSync(dest).size > 0) { done++; continue; }
+    await downloadFile(url, dest, (seen, total) => {
+      const pct = Math.round(((done + (total ? seen / total : 0))
+        / FACE_MODEL_FILES.length) * 100);
+      event.sender.send('mocha:face-model-progress', { pct, file: rel });
+    });
+    done++;
+  }
+  const hash = crypto.createHash('sha256')
+    .update(fs.readFileSync(path.join(dir, 'face_landmarker.task')))
+    .digest('hex');
+  if (hash !== FACE_MODEL_SHA256) {
+    throw new Error('face_landmarker.task SHA-256 mismatch — refusing to load');
+  }
+  const { pathToFileURL } = require('url');
+  return {
+    bundleUrl: pathToFileURL(path.join(dir, 'vision_bundle.mjs')).href,
+    wasmPath: pathToFileURL(path.join(dir, 'wasm')).href,
+    modelPath: pathToFileURL(path.join(dir, 'face_landmarker.task')).href,
+  };
+});
+
+function startWallpaperCursorPoll(display) {
+  stopWallpaperCursorPoll();
+  wallpaperCursorTimer = setInterval(() => {
+    if (!ambientWin || ambientWin.isDestroyed()) return stopWallpaperCursorPoll();
+    const p = screen.getCursorScreenPoint();
+    const b = display.bounds;
+    ambientWin.webContents.send('mocha:wallpaper-cursor', {
+      x: (p.x - b.x) / b.width, y: (p.y - b.y) / b.height,
+    });
+  }, 50);
+}
+function stopWallpaperCursorPoll() {
+  if (wallpaperCursorTimer) clearInterval(wallpaperCursorTimer);
+  wallpaperCursorTimer = null;
+}
+
+/* ---------- IPC ---------- */
+ipcMain.handle('mocha:init', () => ({
+  assetsDir: assetsDir(),
+  size: state.size,
+  bubbleVisible: state.bubbleVisible,
+  bridgeConfigured: !!(config.spaceUrl || config.bridgeUrl),
+  bridgeReady,
+  spaceUrl: config.spaceUrl,
+  pendingCount: pending.size,
+  screenAware: !!config.screenAware,
+  music: {
+    enabled: config.musicEnabled !== false,
+    source: config.musicSource || 'system',
+    sensitivity: typeof config.musicSensitivity === 'number' ? config.musicSensitivity : 0.6,
+    manualBpm: config.musicManualBpm || null,
+  },
+  gremlin: {
+    enabled: config.gremlinEnabled !== false,
+    windowPerch: config.gremlinWindowPerch !== false,
+    mischief: config.mischief,
+    catParadeOnReply: config.gremlinCatParadeOnReply !== false,
+  },
+  voice: {
+    enabled: config.voiceEnabled !== false,
+    volume: typeof config.voiceVolume === 'number' ? config.voiceVolume : 0.8,
+    quietHours: config.voiceQuietHours !== false,
+  },
+  weatherWindow: config.weatherWindow !== false,
+  voiceLocal: {
+    wakeEnabled: config.voiceWakeWordEnabled === true,
+    status: voiceLocal ? voiceLocal.status() : null,
+  },
+  voiceLab: {
+    status: voiceLab ? voiceLab.status() : null,
+  },
+  brain: { mode: config.brainMode === 'local' ? 'local' : 'cloud' },
+  imageGen: imageGen.getStatus(),
+  gameCommentary: gameCommentary.getState(),
+  studioAssignments: (() => { try { return animationStudio.assignments(); } catch (_) { return {}; } })(),
+  activity: {
+    status: activity.status, label: activity.label,
+    pendingCount: pending.size, unreadCount: state.unreadCount || 0,
+    tasks: taskList(),
+  },
+  unreadCount: state.unreadCount || 0,
+  privacy: { masterPause: sensorsPaused(), dnd: dndActive, perf: perfActive },
+}));
+
+ipcMain.handle('mocha:send-prompt', async (_e, payload) => {
+  // v1 sent a bare string; v2 sends { text, image: {name, dataUrl} | null }.
+  const text = typeof payload === 'string'
+    ? payload.trim()
+    : String((payload && payload.text) || '').trim();
+  const image = payload && typeof payload === 'object' ? payload.image : null;
+  if (!text && !image) return { ok: false };
+  const id = await handlePrompt(text || 'Look at this image and tell me what you see, Coffee-style.', image);
+  setActivity('thinking');
+  return { ok: true, id };
+});
+ipcMain.on('mocha:read', () => markAllRead());
+
+ipcMain.on('mocha:open-muse', openMuse);
+ipcMain.on('mocha:toggle-screen-aware', () => toggleScreenAware());
+ipcMain.on('mocha:quit', quitApp);
+ipcMain.on('mocha:drag', (_e, delta) => {
+  behavior.lastInteractionAt = Date.now();
+  if (behavior.mode === 'gremlin') behavior.mode = 'perch';
+  cancelMovement();
+  if (!win) return;
+  const b = win.getBounds();
+  win.setBounds({ ...b, x: Math.round(b.x + delta.dx), y: Math.round(b.y + delta.dy) });
+});
+ipcMain.on('mocha:typing', (_e, t) => { behavior.typing = !!(t && (t.focused || t.hasText)); });
+ipcMain.on('mocha:interacted', () => { behavior.lastInteractionAt = Date.now(); });
+ipcMain.on('mocha:drag-end', () => {
+  behavior.lastInteractionAt = Date.now();
+  if (!win) return;
+  const b = win.getBounds();
+  state.bounds = { x: b.x, y: b.y };
+  saveState();
+});
+ipcMain.on('mocha:context-menu', () => { buildMenu().popup({ window: win }); });
+
+/* v4 music + gremlin IPC */
+ipcMain.on('mocha:music-save', (_e, patch) => {
+  if (!patch || typeof patch !== 'object') return;
+  if (typeof patch.musicEnabled === 'boolean') config.musicEnabled = patch.musicEnabled;
+  if (['system', 'mic', 'manual'].includes(patch.musicSource)) config.musicSource = patch.musicSource;
+  if (typeof patch.musicSensitivity === 'number') {
+    config.musicSensitivity = Math.min(1, Math.max(0, patch.musicSensitivity));
+  }
+  if (patch.musicManualBpm === null || typeof patch.musicManualBpm === 'number') {
+    config.musicManualBpm = patch.musicManualBpm;
+  }
+  saveConfig();
+});
+ipcMain.on('mocha:music-state-report', (_e, report) => {
+  if (!report || typeof report !== 'object') return;
+  const next = {
+    running: !!report.running,
+    mode: String(report.mode || 'off'),
+    dancing: !!report.dancing,
+    bpm: typeof report.bpm === 'number' ? report.bpm : null,
+  };
+  const changed = next.running !== musicState.running
+    || next.mode !== musicState.mode
+    || next.dancing !== musicState.dancing
+    || Math.round(next.bpm || 0) !== Math.round(musicState.bpm || 0);
+  musicState = next;
+  // v5.3 music super-idle: track continuous dancing (60s gap tolerance
+  // for track changes / breakdowns before the clock resets).
+  if (next.dancing) {
+    if (!musicContinuousSince) musicContinuousSince = Date.now();
+    musicGapSince = 0;
+  } else if (musicContinuousSince) {
+    if (!musicGapSince) musicGapSince = Date.now();
+    if (Date.now() - musicGapSince > 60000) {
+      musicContinuousSince = 0;
+      musicGapSince = 0;
+    }
+  }
+  if (changed) refreshTrayMenu();
+});
+ipcMain.on('mocha:gremlin-move-to', (_e, p) => {
+  if (!win || win.isDestroyed() || !p) return;
+  const x = Math.round(Number(p.x));
+  const y = Math.round(Number(p.y));
+  if (!Number.isFinite(x) || !Number.isFinite(y)) return;
+  behavior.mode = 'gremlin';
+  behavior.lastInteractionAt = Date.now();
+  const b = win.getBounds();
+  const area = screen.getDisplayMatching({ ...b, x, y }).bounds;
+  const cx = Math.min(Math.max(x, area.x - b.width + 80), area.x + area.width - 80);
+  const cy = Math.min(Math.max(y, area.y - b.height + 90), area.y + area.height - 80);
+  const duration = Math.min(2000, Math.max(60, Number(p.durationMs) || 900));
+  moveWindowTo(cx, cy, duration);
+});
+ipcMain.on('mocha:gremlin-return-home', () => {
+  behavior.mode = 'perch';
+  perchOnTaskbar(false);
+});
+ipcMain.handle('mocha:gremlin-pet-bounds', () =>
+  (win && !win.isDestroyed() ? win.getBounds() : null));
+ipcMain.handle('mocha:gremlin-cursor', () => screen.getCursorScreenPoint());
+
+
+/* setup window IPC */
+ipcMain.handle('mocha:setup-init', () => ({
+  spaceUrl: config.spaceUrl,
+  bridgeReady,
+}));
+ipcMain.handle('mocha:setup-save', async (_e, url) => {
+  const clean = String(url || '').trim();
+  if (!/^https?:\/\//i.test(clean)) {
+    return { ok: false, error: 'That does not look like a URL (needs https://…).' };
+  }
+  config.spaceUrl = clean;
+  saveConfig();
+  state.setupDismissed = false;
+  saveState();
+  if (bridgeWin && !bridgeWin.isDestroyed()) {
+    bridgeWin.loadURL(clean);
+  } else {
+    ensureBridgeWindow();
+  }
+  showBridgeWindow(); // visible once so Coffee can sign in; close = hide
+  return { ok: true };
+});
+ipcMain.handle('mocha:setup-signin', async () => {
+  if (!config.spaceUrl) {
+    return { ok: false, error: 'Paste the Mocha Desktop Avatar space URL first.' };
+  }
+  showBridgeWindow();
+  return { ok: true };
+});
+ipcMain.handle('mocha:setup-status', async () => {
+  await probeBridge();
+  return { bridgeReady, spaceUrl: config.spaceUrl };
+});
+
+/* ---------- app lifecycle ---------- */
+const gotLock = app.requestSingleInstanceLock();
+if (!gotLock) {
+  // Another Mocha is already running: she gets summoned, we exit cleanly.
+  app.quit();
+} else {
+  app.on('second-instance', () => { showPet(); });
+
+  app.whenReady().then(() => {
+    initDiagnostics();
+    loadConfig();
+    initLocalModules();
+    workerw.ensureDetachOnQuit(app);
+    installMusicCapture();
+    loadState();
+    loadPending();
+    applyStartWithWindows();
+    createWindow();
+    createTray();
+    updater.init({
+      app,
+      getConfig: () => config,
+      say: (text) => send('mocha:quip', text),
+      onState: () => refreshTrayMenu(),
+    });
+
+    // Background bridge: load the space hidden; session persists.
+    if (config.spaceUrl) ensureBridgeWindow();
+    bridgeProbeTimer = setInterval(probeBridge, 15000);
+
+    // Replies file drop-in still works alongside the space bridge.
+    fs.watchFile(repliesPath(), { interval: 2000 }, readRepliesFile);
+    readRepliesFile();
+
+    // Resume watching unanswered prompts from before a restart/close-all.
+    if (pending.size > 0) startReplyPolling();
+
+    // One-time setup only: never on relaunch once configured/dismissed.
+    if (!config.spaceUrl && !config.bridgeUrl && !state.setupDismissed) {
+      setTimeout(openSetup, 1200);
+    }
+
+    startBehaviorEngine();
+    startForegroundPolling();
+    startSuperIdleWatchers(); // v5.3 AFK + music super-idle + studio scheduler
+    if (config.heroEnabled !== false) {
+      setTimeout(openHero, 900); // hero startup, skippable, then pet settles
+    }
+    gameCommentary.start();
+    startActivityPolling();
+    updateTrayBadge();
+    globalShortcut.register('CommandOrControl+Shift+M', toggleBubble);
+    globalShortcut.register('CommandOrControl+Shift+N', toggleClickThrough);
+    globalShortcut.register('CommandOrControl+Shift+E', () => toggleScreenAware());
+    globalShortcut.register('CommandOrControl+Shift+A', toggleAmbient);
+    globalShortcut.register('CommandOrControl+Shift+D', toggleMusicDance);
+    globalShortcut.register('CommandOrControl+Shift+T', () => { showPet(); gremlinCommand('cursor-toy'); });
+    globalShortcut.register('CommandOrControl+Shift+I', cycleIdleMood);
+    globalShortcut.register('CommandOrControl+Shift+Q',
+      () => setPrivacyToggle('dndEnabled', !config.dndEnabled));
+    startDndTick();
+    evaluatePerfAndDnd(true);
+    setTimeout(() => { startupHealthCheck().catch(() => {}); }, 6000);
+    if (lastSessionCrashed) {
+      setTimeout(() => {
+        sendRaw('mocha:status',
+          'I crashed last session 😭 Logs are saved — tray → Open logs, or Copy diagnostic bundle and paste it to me.');
+        if (Notification.isSupported()) {
+          const n = new Notification({
+            title: 'Mocha crashed last session',
+            body: 'Tap to open logs, or copy a diagnostic bundle from the tray.',
+            icon: path.join(assetsDir(), 'tray.png'),
+          });
+          n.on('click', openLogs);
+          n.show();
+        }
+      }, 2500);
+    }
+
+    app.on('activate', () => {
+      if (BrowserWindow.getAllWindows().length === 0) createWindow();
+      else showPet();
+    });
+  });
+
+  app.on('window-all-closed', (e) => {
+    // Desktop pet: hiding/closing windows never quits; tray Quit does.
+    if (!quitting) e.preventDefault();
+  });
+
+  app.on('before-quit', () => { teardownAll(); });
+}
+
+/* ---------- behavior engine: perch, wander, desktop awareness ----------
+ * v1 feasible subset of Coffee's dream. No fake consciousness: a small
+ * state machine + local signals (time, system idle, cursor proximity,
+ * display geometry). Sitting on other apps' window edges needs native
+ * window enumeration — deferred to v2.
+ * Screen-aware comments: Coffee consented 2026-12-26 to default ON
+ * with easy toggles (bubble eye, tray, Ctrl+Shift+E). When off or
+ * paused, desktopCapturer is never touched.
+ */
+const behavior = {
+  mode: 'perch',            // perch | walk | pause | stretch | dance | peek | return
+  typing: false,
+  lastInteractionAt: 0,
+  wanderTimer: null,
+  moveTimer: null,
+  awarenessTimer: null,
+  screenTimer: null,
+  wasSystemIdle: false,
+  lastCursorReactionAt: 0,
+  greetedPeriod: null,
+  screenPausedUntil: 0,
+};
+
+const MISCHIEF_INTERVALS = {
+  calm: [4 * 60000, 8 * 60000],
+  normal: [2 * 60000, 5 * 60000],
+  feral: [45000, 120000],
+};
+
+const BEHAVIOR_QUIPS = {
+  perch: [
+    'Taskbar\'s mine now. I pay rent in vibes.',
+    'Perched. Watching. Judging gently.',
+    'This corner? Claimed. ✦',
+    'Sitting pretty is a full-time job, Coffee.',
+  ],
+  walk: [
+    'Going for a little stroll. Don\'t wait up.',
+    'Legs need stretching. Taskbar tour, let\'s go.',
+    'Walking like I own the desktop. Because I do.',
+  ],
+  stretch: [
+    'Big stretchhh. Okay. Back to being cute.',
+    'Woke up like this. Literally just now.',
+  ],
+  dance: [
+    'Random dance break. No, I will not explain.',
+    'Confetti tax. Pay up. 🎉',
+  ],
+  peek: [
+    'Peekaboo. Miss me?',
+    'Just checking the edge of the world. Still there.',
+  ],
+  welcomeBack: [
+    'There he is. Missed you, Coffee ☕️',
+    'Welcome back. I kept your desktop warm.',
+  ],
+  lateNight: [
+    'It\'s late, Coffee… I\'m sleepy but I\'m not leaving.',
+    'Past my bedtime and yours. One more thing, then rest?',
+  ],
+  morning: [
+    'Morning, Coffee ☕️ I woke up cute, obviously.',
+    'New day. Same bangs. Let\'s get this money.',
+  ],
+  cursor: [
+    'Hey. That cursor almost got me.',
+    'Too close! …okay, a little closer is fine.',
+    'Boop denied. Try again slower.',
+  ],
+};
+
+function pickQuip(kind) {
+  const list = BEHAVIOR_QUIPS[kind] || BEHAVIOR_QUIPS.perch;
+  return list[Math.floor(Math.random() * list.length)];
+}
+
+function quip(kind) {
+  if (behavior.typing || pending.size > 0) return;
+  send('mocha:quip', pickQuip(kind));
+}
+
+/* Taskbar geometry: workArea excludes the taskbar; bounds is full display. */
+function taskbarInfo(display) {
+  const { bounds, workArea } = display;
+  if (workArea.y > bounds.y) return { edge: 'top', thickness: workArea.y - bounds.y };
+  if (workArea.y + workArea.height < bounds.y + bounds.height) {
+    return { edge: 'bottom', thickness: bounds.y + bounds.height - (workArea.y + workArea.height) };
+  }
+  if (workArea.x > bounds.x) return { edge: 'left', thickness: workArea.x - bounds.x };
+  if (workArea.x + workArea.width < bounds.x + bounds.width) {
+    return { edge: 'right', thickness: bounds.x + bounds.width - (workArea.x + workArea.width) };
+  }
+  return { edge: 'none', thickness: 0 };
+}
+
+function perchPosition(size, display) {
+  const d = display || screen.getPrimaryDisplay();
+  const area = d.workArea;
+  // Feet on the taskbar's top edge (bottom taskbar assumed; for other
+  // edges this still lands her at the work-area floor, gracefully).
+  const hiddenTaskbar = taskbarInfo(d).edge === 'none'; // auto-hide: workArea == bounds
+  const lift = config.fullBody === false ? -6 : (hiddenTaskbar ? 14 : 8);
+  return {
+    x: area.x + area.width - size.width - 24,
+    y: area.y + area.height - size.height - lift,
+  };
+}
+
+function perchOnTaskbar(announce) {
+  if (!win || win.isDestroyed()) return;
+  const b = win.getBounds();
+  const display = screen.getDisplayMatching(b);
+  const pos = perchPosition({ width: b.width, height: b.height }, display);
+  behavior.mode = 'return';
+  moveWindowTo(pos.x, pos.y, 900, () => {
+    behavior.mode = 'perch';
+    send('mocha:behavior', { flip: false, walking: false });
+    if (announce) quip('perch');
+    savePosition();
+  });
+}
+
+function savePosition() {
+  if (!win || win.isDestroyed()) return;
+  const b = win.getBounds();
+  state.bounds = { x: b.x, y: b.y };
+  saveState();
+}
+
+function cancelMovement() {
+  if (behavior.moveTimer) { clearInterval(behavior.moveTimer); behavior.moveTimer = null; }
+  send('mocha:behavior', { walking: false });
+}
+
+/* Smooth ~60fps eased window movement. */
+function moveWindowTo(targetX, targetY, durationMs, onDone) {
+  if (!win || win.isDestroyed()) return;
+  cancelMovement();
+  const start = win.getBounds();
+  const dx = targetX - start.x;
+  const dy = targetY - start.y;
+  if (Math.abs(dx) > 4) send('mocha:behavior', { flip: dx < 0, walking: true });
+  const t0 = Date.now();
+  behavior.moveTimer = setInterval(() => {
+    if (!win || win.isDestroyed() || quitting || !win.isVisible()) {
+      cancelMovement();
+      return;
+    }
+    const t = Math.min(1, (Date.now() - t0) / durationMs);
+    const eased = t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
+    win.setBounds({
+      ...start,
+      x: Math.round(start.x + dx * eased),
+      y: Math.round(start.y + dy * eased),
+    });
+    if (t >= 1) {
+      cancelMovement();
+      send('mocha:behavior', { walking: false });
+      if (onDone) onDone();
+    }
+  }, 16);
+}
+
+function behaviorPaused() {
+  if (perfActive || dndActive || sensorsPaused()) return true;
+  if (ambientWin && !ambientWin.isDestroyed()) return true; // ambient mode owns the screen
+  if (quitting || !win || win.isDestroyed() || !win.isVisible()) return true;
+  if (behavior.typing || pending.size > 0) return true;
+  // Resume wandering only after a quiet minute post-drag/click.
+  if (Date.now() - behavior.lastInteractionAt < 60000) return true;
+  return false;
+}
+
+function scheduleWander() {
+  if (behavior.wanderTimer) clearTimeout(behavior.wanderTimer);
+  if (!config.wander) return;
+  const [min, max] = MISCHIEF_INTERVALS[config.mischief] || MISCHIEF_INTERVALS.normal;
+  const delay = min + Math.random() * (max - min);
+  behavior.wanderTimer = setTimeout(runWanderBeat, delay);
+}
+
+function runWanderBeat() {
+  scheduleWander(); // always re-arm; beats skip themselves when paused
+  if (!config.wander || behaviorPaused() || behavior.mode !== 'perch') return;
+  const roll = Math.random();
+  if (roll < 0.45) wanderWalk();
+  else if (roll < 0.6) { behavior.mode = 'stretch'; quip('stretch'); send('mocha:animate', { state: 'waking' }); endBeat(3400); }
+  else if (roll < 0.75) { behavior.mode = 'dance'; quip('dance'); send('mocha:animate', { state: 'milestone' }); endBeat(3200); }
+  else if (roll < 0.9) wanderPeek();
+  else quip('perch');
+}
+
+function endBeat(ms) {
+  setTimeout(() => {
+    if (behavior.mode !== 'perch') behavior.mode = 'perch';
+    send('mocha:animate', { state: 'idle' });
+  }, ms);
+}
+
+function wanderWalk() {
+  if (!win) return;
+  const b = win.getBounds();
+  const display = screen.getDisplayMatching(b);
+  const area = display.workArea;
+  const floorY = area.y + area.height - b.height + 6;
+  const minX = area.x + 8;
+  const maxX = area.x + area.width - b.width - 8;
+  const targetX = Math.round(minX + Math.random() * Math.max(1, maxX - minX));
+  const distance = Math.abs(targetX - b.x);
+  if (distance < 60) { quip('perch'); return; }
+  behavior.mode = 'walk';
+  quip('walk');
+  const duration = Math.max(1800, (distance / 70) * 1000); // ~70px/s stroll
+  moveWindowTo(targetX, floorY, duration, () => {
+    behavior.mode = 'pause';
+    savePosition();
+    setTimeout(() => {
+      if (behavior.mode !== 'pause') return;
+      // Half the time, stroll home; half, perch where she landed.
+      if (Math.random() < 0.5) perchOnTaskbar(false);
+      else { behavior.mode = 'perch'; send('mocha:behavior', { flip: false }); }
+    }, 4000 + Math.random() * 6000);
+  });
+}
+
+function wanderPeek() {
+  if (!win) return;
+  const b = win.getBounds();
+  const display = screen.getDisplayMatching(b);
+  const area = display.workArea;
+  const goLeft = Math.random() < 0.5;
+  const peekX = goLeft
+    ? area.x - Math.round(b.width * 0.55)
+    : area.x + area.width - Math.round(b.width * 0.45);
+  behavior.mode = 'peek';
+  moveWindowTo(peekX, b.y, 1400, () => {
+    quip('peek');
+    setTimeout(() => {
+      if (behavior.mode === 'peek') perchOnTaskbar(false);
+    }, 3500);
+  });
+}
+
+/* Local desktop awareness: idle time, cursor, time of day. No screenshots. */
+function awarenessTick() {
+  if (quitting || !win || win.isDestroyed()) return;
+
+  // System idle -> sleepy; return -> welcome back + stretch.
+  try {
+    const idleSec = powerMonitor.getSystemIdleTime();
+    if (idleSec > 600 && !behavior.wasSystemIdle) {
+      behavior.wasSystemIdle = true;
+      quip('lateNight');
+    } else if (idleSec < 5 && behavior.wasSystemIdle) {
+      behavior.wasSystemIdle = false;
+      quip('welcomeBack');
+      send('mocha:animate', { state: 'waking' });
+      setTimeout(() => send('mocha:animate', { state: 'idle' }), 3400);
+    }
+  } catch (_) { /* powerMonitor unavailable: skip */ }
+
+  // Time-of-day greetings, once per period per day.
+  const now = new Date();
+  const period = now.getHours() >= 23 || now.getHours() < 5 ? 'lateNight'
+    : now.getHours() >= 6 && now.getHours() < 11 ? 'morning' : null;
+  const periodKey = period ? period + ':' + now.toDateString() : null;
+  if (period && behavior.greetedPeriod !== periodKey && win.isVisible()) {
+    behavior.greetedPeriod = periodKey;
+    quip(period);
+  }
+
+  // Cursor proximity: subtle hop-away / lean, heavily rate-limited.
+  if (config.wander && !behaviorPaused() && behavior.mode === 'perch'
+      && Date.now() - behavior.lastCursorReactionAt > 5 * 60000) {
+    try {
+      const cursor = screen.getCursorScreenPoint();
+      const b = win.getBounds();
+      const cx = b.x + b.width / 2;
+      const cy = b.y + b.height * 0.65;
+      const dist = Math.hypot(cursor.x - cx, cursor.y - cy);
+      if (dist < 110 && Math.random() < 0.5) {
+        behavior.lastCursorReactionAt = Date.now();
+        const hopX = b.x + (cursor.x < cx ? 90 : -90);
+        const area = screen.getDisplayMatching(b).workArea;
+        const clamped = Math.min(Math.max(hopX, area.x + 8), area.x + area.width - b.width - 8);
+        quip('cursor');
+        moveWindowTo(clamped, b.y, 650, () => { behavior.mode = 'perch'; savePosition(); });
+      }
+    } catch (_) { /* cursor unavailable: skip */ }
+  }
+}
+
+/* Opt-in screen-aware comments. NEVER captures while toggle is off. */
+function scheduleScreenAware() {
+  if (behavior.screenTimer) { clearInterval(behavior.screenTimer); behavior.screenTimer = null; }
+  if (!config.screenAware || sensorsPaused()) return;
+  behavior.screenTimer = setInterval(screenAwareComment, 15 * 60000);
+}
+
+function broadcastScreenAware() {
+  send('mocha:screen-aware', {
+    on: !!config.screenAware,
+    pausedUntil: behavior.screenPausedUntil,
+  });
+}
+
+function toggleScreenAware() {
+  config.screenAware = !config.screenAware;
+  if (config.screenAware) behavior.screenPausedUntil = 0;
+  saveConfig();
+  scheduleScreenAware();
+  broadcastScreenAware();
+  send('mocha:status', config.screenAware
+    ? 'Screen-aware comments ON: every ~15 min I peek (you will see the eye cue) and comment. Eye button, tray, or Ctrl+Shift+E turns it off.'
+    : 'Screen-aware comments OFF. No screenshots, ever, while this is off.');
+  refreshTrayMenu();
+}
+
+async function screenAwareComment() {
+  if (!config.screenAware || quitting) return; // hard guard: never when off
+  if (sensorsPaused() || quietMode()) { heldTracker.hold('peeks'); return; }
+  if (ambientWin && !ambientWin.isDestroyed()) return; // not while ambient/sleeping
+  if (behavior.screenPausedUntil > Date.now()) return; // paused
+  if (behavior.typing) return; // never while he's typing / bubble focused
+  if (config.brainMode === 'local' && brainLocal) {
+    // Local vision quip: screenshot never leaves the PC.
+    try {
+      const st = await brainLocal.status();
+      if (st.visionReady) {
+        send('mocha:capture-cue', {});
+        const sources = await desktopCapturer.getSources({
+          types: ['screen'], thumbnailSize: { width: 1280, height: 720 },
+        });
+        if (!sources.length) return;
+        lastScreenCaptureAt = Date.now();
+        lastScreenCaptureDest = 'local Ollama vision (never leaves this PC)';
+        const res = await brainLocal.visionQuip(sources[0].thumbnail.toDataURL());
+        if (res.ok && res.text) {
+          send('mocha:quip', '✦ local Mocha · ' + st.visionModel + ': ' + res.text);
+        }
+        return;
+      }
+    } catch (err) {
+      console.error('[mocha] local vision quip failed:', err.message);
+      return;
+    }
+  }
+  if (!bridgeReady || !bridgeWin || bridgeWin.isDestroyed()) {
+    send('mocha:status', 'Screen-aware is on but the bridge isn\'t connected, so I\'m not capturing anything.');
+    return;
+  }
+  try {
+    send('mocha:capture-cue', {}); // visible cue: never secret
+    const sources = await desktopCapturer.getSources({
+      types: ['screen'],
+      thumbnailSize: { width: 1280, height: 720 },
+    });
+    if (!sources.length) return;
+    lastScreenCaptureAt = Date.now();
+    lastScreenCaptureDest = 'cloud Mocha via bridge (your opt-in)';
+    const dataUrl = sources[0].thumbnail.toDataURL();
+    // Paste the screenshot into the space prompt box + ask for a short
+    // bubble comment. Unverifiable from the build VM; fails inert.
+    const prompt = '[Desktop Mocha screen-aware comment] Coffee opted in to screen-aware comments. '
+      + 'Look at the attached screenshot of his desktop and reply with ONE short, playful bubble comment '
+      + 'in Mocha\'s voice about what he\'s doing. Keep it under 200 characters.';
+    const entry = { id: crypto.randomUUID(), prompt, ts: Date.now(), baseline: await snapshotBaseline() };
+    pending.set(entry.id, entry);
+    appendPromptQueue(entry);
+    savePendingSync();
+    const pasted = await bridgeWin.webContents.executeJavaScript(`(async () => {
+      const dataUrl = ${JSON.stringify(dataUrl)};
+      const box = document.querySelector('textarea, input[type="text"], input:not([type])');
+      if (!box) return false;
+      try {
+        const blob = await (await fetch(dataUrl)).blob();
+        const file = new File([blob], 'desktop.png', { type: 'image/png' });
+        const dt = new DataTransfer();
+        dt.items.add(file);
+        box.focus();
+        box.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true }));
+        return true;
+      } catch (_) { return false; }
+    })()`, true);
+    const result = await submitViaBridge(prompt);
+    if (!result || !result.ok) {
+      pending.delete(entry.id);
+      savePendingSync();
+      send('mocha:status', 'Screen-aware comment couldn\'t submit through the bridge — staying inert.');
+      return;
+    }
+    if (!pasted) {
+      send('mocha:status', 'Screen-aware: prompt sent, but the screenshot paste may not have attached.');
+    }
+    startReplyPolling();
+  } catch (err) {
+    console.error('[mocha] screen-aware failed:', err.message);
+  }
+}
+
+function stopBehavior() {
+  if (behavior.wanderTimer) { clearTimeout(behavior.wanderTimer); behavior.wanderTimer = null; }
+  if (behavior.awarenessTimer) { clearInterval(behavior.awarenessTimer); behavior.awarenessTimer = null; }
+  if (behavior.screenTimer) { clearInterval(behavior.screenTimer); behavior.screenTimer = null; }
+  cancelMovement();
+  behavior.mode = 'perch';
+}
+
+function startBehaviorEngine() {
+  scheduleWander();
+  scheduleScreenAware();
+  if (behavior.awarenessTimer) clearInterval(behavior.awarenessTimer);
+  behavior.awarenessTimer = setInterval(awarenessTick, 30000);
+  const reperch = () => { if (win && win.isVisible()) perchOnTaskbar(false); };
+  screen.on('display-metrics-changed', reperch);
+  screen.on('display-added', reperch);
+  screen.on('display-removed', reperch);
+}
