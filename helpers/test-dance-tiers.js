@@ -1,0 +1,23 @@
+'use strict';
+/* BPM tier hysteresis tests: extract tierForBpm from renderer/music.js */
+const fs = require('fs'); const path = require('path'); const assert = require('assert');
+const src = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'music.js'), 'utf8');
+const m = src.match(/function tierForBpm[\s\S]*?\n  \}/);
+assert(m, 'tierForBpm found');
+const tierForBpm = eval('(' + m[0].replace('function tierForBpm', 'function') + ')');
+let n = 0; const ok = (c, msg) => { assert(c, msg); n++; };
+ok(tierForBpm(70, null) === 'slow', 'slow <90');
+ok(tierForBpm(110, null) === 'mid', 'mid 90-125');
+ok(tierForBpm(140, null) === 'fast', 'fast >125');
+ok(tierForBpm(92, 'slow') === 'slow', 'hysteresis: 92 stays slow');
+ok(tierForBpm(97, 'slow') === 'mid', '97 exits slow');
+ok(tierForBpm(88, 'mid') === 'mid', 'hysteresis: 88 stays mid');
+ok(tierForBpm(83, 'mid') === 'slow', '83 drops to slow');
+ok(tierForBpm(128, 'mid') === 'mid', 'hysteresis: 128 stays mid');
+ok(tierForBpm(132, 'mid') === 'fast', '132 goes fast');
+ok(tierForBpm(122, 'fast') === 'fast', 'hysteresis: 122 stays fast');
+ok(tierForBpm(118, 'fast') === 'mid', '118 drops to mid');
+ok(tierForBpm(80, 'fast') === 'slow', 'fast->slow direct');
+ok(tierForBpm(150, 'slow') === 'fast', 'slow->fast direct');
+ok(tierForBpm(null, 'fast') === 'fast', 'no bpm keeps tier');
+console.log(`dance-tiers: ${n}/${n} pass`);
