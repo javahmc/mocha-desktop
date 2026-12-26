@@ -553,8 +553,8 @@ document.addEventListener('contextmenu', (e) => {
       stillEl.src = '../assets/mocha-still.webp'; // asar-relative fallback
     } else { stillEl.style.visibility = 'hidden'; } // never broken-image icon
   };
-  stillEl.src = assetUrl('mocha-still.webp');
-  const legsInit = $('legs'); if (legsInit) { legsInit.onerror = () => { legsInit.style.display = 'none'; }; legsInit.src = assetUrl('legs.webp'); }
+  stillEl.src = init.stillDataUrl || assetUrl('mocha-still.webp');
+  const legsInit = $('legs'); if (legsInit) { legsInit.onerror = () => { legsInit.style.display = 'none'; }; legsInit.src = init.legsDataUrl || assetUrl('legs.webp'); }
   if (init.layout) applyLayout(init.layout);
   if (window.ResizeObserver) {
     new ResizeObserver(() => {

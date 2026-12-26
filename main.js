@@ -299,6 +299,7 @@ function initDiagnostics() {
   const prev = sessionMark.begin(app.getVersion());
   lastSessionCrashed = prev.crashed;
   logger.info('app', 'startup', { version: app.getVersion(), crashedLast: prev.crashed, crashCount: prev.crashCount });
+  try { const ac = assetSelfCheck(); logger[ac.ok ? 'info' : 'error']('assets', 'startup asset self-check', ac); } catch (e) { logger.error('assets', 'self-check failed: ' + e.message); }
   process.on('uncaughtException', (err) => {
     logger.error('main', 'uncaughtException: ' + (err && err.stack || err));
     // Watchdog: relaunch once with backoff marker, then exit clean-ish.
@@ -329,7 +330,7 @@ function copyDiagnosticBundle() {
     version: app.getVersion(), platform: process.platform, arch: process.arch,
     config, state, logger,
     extra: { bridgeReady, perfActive, dndActive, pending: pending.size,
-      music: musicState, updater: updater.getState().status },
+      music: musicState, updater: updater.getState().status, assetCheck: assetSelfCheck() },
   });
   clipboard.writeText(bundle);
   sendRaw('mocha:status', 'Diagnostic bundle copied — paste it to Mocha, it is redacted (no secrets, no personal paths).');
@@ -351,10 +352,50 @@ function repliesPath() {
   }
   return path.join(userDataDir(), 'replies.json');
 }
+const REQUIRED_ASSETS = ['tray.png','mocha-still.webp','legs.webp','idle.webm','waking.webm','working.webm','making.webm','milestone.webm','dance.webm'];
+let _assetsDirCache = null;
+function assetCandidates() {
+  const c = [];
+  const push = (x) => { if (x && !c.includes(x)) c.push(x); };
+  push(path.join(__dirname, 'assets').replace('app.asar', 'app.asar.unpacked'));
+  if (process.resourcesPath) {
+    push(path.join(process.resourcesPath, 'app.asar.unpacked', 'assets'));
+    push(path.join(process.resourcesPath, 'assets'));
+  }
+  push(path.join(__dirname, 'assets'));
+  push(path.join(path.dirname(process.execPath || ''), 'resources', 'app.asar.unpacked', 'assets'));
+  return c;
+}
 function assetsDir() {
-  // Assets are unpacked from the asar (see package script) so Chromium can
-  // stream the WebM clips; resolve the real on-disk folder either way.
-  return path.join(__dirname, 'assets').replace('app.asar', 'app.asar.unpacked');
+  if (_assetsDirCache) return _assetsDirCache;
+  const cands = assetCandidates();
+  // Prefer candidate with the most required assets actually on disk.
+  let best = cands[0], bestScore = -1;
+  for (const c of cands) {
+    let score = 0;
+    for (const f of REQUIRED_ASSETS) { try { if (fs.statSync(path.join(c, f)).size > 0) score++; } catch (_) {} }
+    if (score > bestScore) { bestScore = score; best = c; }
+  }
+  _assetsDirCache = best;
+  return best;
+}
+function assetSelfCheck() {
+  const dir = assetsDir();
+  const missing = [], present = [];
+  for (const f of REQUIRED_ASSETS) {
+    let ok = false;
+    try { ok = fs.statSync(path.join(dir, f)).size > 0; } catch (_) {}
+    // stills also live inside asar (fs-readable) even if unpacked copy missing
+    if (!ok) { try { ok = fs.statSync(path.join(__dirname, 'assets', f)).size > 0; } catch (_) {} }
+    (ok ? present : missing).push(f);
+  }
+  return { dir, present, missing, ok: missing.length === 0 };
+}
+function assetDataUrl(file, mime) {
+  for (const base of [assetsDir(), path.join(__dirname, 'assets')]) {
+    try { return 'data:' + mime + ';base64,' + fs.readFileSync(path.join(base, file)).toString('base64'); } catch (_) {}
+  }
+  return null;
 }
 
 /* ---------- config / state / pending persistence ---------- */
@@ -670,7 +711,7 @@ function notifyUnread(text) {
     const n = new Notification({
       title: 'Mocha replied ☕️',
       body: text.length > 140 ? text.slice(0, 140) + '…' : text,
-      icon: path.join(assetsDir(), 'tray.png'),
+      icon: trayIcon(),
       silent: false,
     });
     n.on('click', () => {
@@ -831,8 +872,13 @@ function stopActivityPolling() {
 
 /* ---------- tray ---------- */
 function trayIcon() {
-  const img = nativeImage.createFromPath(path.join(assetsDir(), 'tray.png'));
-  return img.isEmpty() ? nativeImage.createEmpty() : img.resize({ width: 32, height: 32 });
+  let img = nativeImage.createEmpty();
+  for (const base of [assetsDir(), path.join(__dirname, 'assets')]) {
+    try { img = nativeImage.createFromBuffer(fs.readFileSync(path.join(base, 'tray.png'))); } catch (_) {}
+    if (!img.isEmpty()) break;
+  }
+  if (img.isEmpty() && logger) logger.error('assets', 'tray.png not loadable', assetSelfCheck());
+  return img.isEmpty() ? img : img.resize({ width: 32, height: 32 });
 }
 
 function applyStartWithWindows() {
@@ -3103,6 +3149,9 @@ function stopWallpaperCursorPoll() {
 /* ---------- IPC ---------- */
 ipcMain.handle('mocha:init', () => ({
   assetsDir: assetsDir(),
+  assetCheck: assetSelfCheck(),
+  stillDataUrl: assetDataUrl('mocha-still.webp', 'image/webp'),
+  legsDataUrl: assetDataUrl('legs.webp', 'image/webp'),
   size: state.size,
   bubbleVisible: state.bubbleVisible,
   layout: { fullBody: config.fullBody !== false, scale: state.scale, stageHeight: petWindowSize().stageHeight },
@@ -3372,7 +3421,7 @@ if (!gotLock) {
           const n = new Notification({
             title: 'Mocha crashed last session',
             body: 'Tap to open logs, or copy a diagnostic bundle from the tray.',
-            icon: path.join(assetsDir(), 'tray.png'),
+            icon: trayIcon(),
           });
           n.on('click', openLogs);
           n.show();
