@@ -1,10 +1,14 @@
 name: Release Mocha Desktop
-# Real release path: push a tag like v5.2.0 (or run manually) and this
-# builds the Windows NSIS installer + portable on a Windows runner and
-# publishes a GitHub Release with latest.yml, which electron-updater in
-# the installed app polls (launch + every 6h + tray check).
+# Fully automatic releases:
+# - Push to main that changes package.json version -> builds + publishes
+#   Release v<version> (skips if that tag already exists).
+# - Manual tag v* or workflow_dispatch still work as before.
+# Coffee pastes this once (Muse app lacks workflows permission);
+# after that, version-bump pushes release themselves.
 on:
   push:
+    branches: [main]
+    paths: ['package.json']
     tags: ['v*']
   workflow_dispatch:
 permissions:
@@ -14,20 +18,45 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Resolve version + skip if already released
+        id: ver
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "${{ github.ref_type }}" = "tag" ]; then
+            VERSION="${GITHUB_REF_NAME#v}"
+          else
+            VERSION="$(node -p "require('./package.json').version")"
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          if gh release view "v$VERSION" >/dev/null 2>&1; then
+            echo "Release v$VERSION already exists, skipping."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
       - uses: actions/setup-node@v4
+        if: steps.ver.outputs.skip != 'true'
         with:
           node-version: 20
           cache: npm
       - run: npm ci || npm install
+        if: steps.ver.outputs.skip != 'true'
       - name: Decode assets pack
+        if: steps.ver.outputs.skip != 'true'
         run: node scripts/fetch-assets.js
       - name: Build installer + portable
+        if: steps.ver.outputs.skip != 'true'
         run: npx electron-builder --win nsis portable --publish never
       - name: Publish GitHub Release
+        if: steps.ver.outputs.skip != 'true'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ github.ref_type == 'tag' && github.ref_name || format('v{0}', '5.4.0') }}
-          name: Mocha Desktop ${{ github.ref_name }}
+          tag_name: v${{ steps.ver.outputs.version }}
+          name: Mocha Desktop v${{ steps.ver.outputs.version }}
           generate_release_notes: true
           files: |
             dist/*.exe
