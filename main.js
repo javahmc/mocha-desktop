@@ -225,7 +225,7 @@ const DEFAULT_CONFIG = {
   musicSuperIdleMinutes: 45,     // 30|45|60|90|120|0=off continuous music + AFK
   // v5.4 privacy dashboard / gaming perf / DND
   privacyMasterPause: false,     // master pause-all-sensors switch
-  perfModeEnabled: true,         // fullscreen game/app -> near-zero footprint
+  perfModeEnabled: false,        // v5.5.2 OFF by default (false positives froze her in Edge)
   dndEnabled: false,             // manual Do Not Disturb (Ctrl+Shift+Q)
   dndScheduleEnabled: false,
   dndStart: '22:00',
@@ -289,6 +289,8 @@ let lastScreenCaptureAt = 0;
 let lastScreenCaptureDest = '';
 let lastGameCaptureAt = 0;
 let lastForegroundTitle = '';
+let lastForegroundClass = '';
+let perfDebugReason = 'perf mode off by default';
 let dndPrevSize = null;
 let logger = null;
 let sessionMark = null;
@@ -421,6 +423,10 @@ function loadConfig() {
     }
     const parsed = JSON.parse(fs.readFileSync(configPath(), 'utf8'));
     config = { ...DEFAULT_CONFIG, ...parsed };
+    if (!config.perfModeMigrated552) { // one-time: default off unless re-enabled after
+      config.perfModeEnabled = false; config.perfModeMigrated552 = true;
+      try { writeJsonSync(configPath(), config); } catch (_) {}
+    }
   } catch (err) {
     console.error('[mocha] config load failed, using defaults:', err.message);
     config = { ...DEFAULT_CONFIG };
@@ -2346,7 +2352,7 @@ function privacySnapshot() {
   ];
   return {
     masterPause: paused,
-    perf: { enabled: config.perfModeEnabled !== false, active: perfActive },
+    perf: { enabled: config.perfModeEnabled === true, active: perfActive, reason: perfDebugReason },
     dnd: {
       active: dndActive, reason: dndReason, manual: !!config.dndEnabled,
       scheduleEnabled: !!config.dndScheduleEnabled,
@@ -2548,7 +2554,7 @@ function evaluatePerfAndDnd(force) {
     && !(ambientWin && !ambientWin.isDestroyed())
     && !(heroWin && !heroWin.isDestroyed());
   const transition = fullscreenTracker.sample(fsNow);
-  if (config.perfModeEnabled !== false) {
+  if (config.perfModeEnabled === true) {
     if (transition === 'entered') enterPerfMode();
     if (transition === 'exited') exitPerfMode();
   } else if (perfActive) exitPerfMode();
@@ -2757,6 +2763,7 @@ function pollForegroundWindow() {
       if (screen.screenToDipRect) rect = screen.screenToDipRect(null, rect);
       lastForegroundRect = rect; // geometry only, for fullscreen heuristic
       lastForegroundTitle = String(raw.title || ''); // local-only DND check
+      lastForegroundClass = String(raw.className || '');
       evaluatePerfAndDnd();
       // Title stays on this PC: renderer only, never logged or sent anywhere.
       gameCommentary.notifyForegroundWindow(raw); // title stays on this PC
@@ -2884,11 +2891,20 @@ let musicGapSince = 0;         // tolerate brief non-dancing gaps (track changes
 let superIdleAmbient = null;   // 'afk' | 'music' | null — ambient WE opened
 let superIdleTimer = null;
 
+const PERF_EXCLUDE_RE = /(edge|chrome|firefox|brave|opera|explorer|discord|spotify|code|visual studio|word|excel|powerpoint|outlook|teams|slack|notion|obsidian|terminal|powershell|settings|task manager)/i;
 function foregroundIsFullscreen() {
-  if (!lastForegroundRect) return false;
+  if (!lastForegroundRect) { perfDebugReason = 'no foreground sample'; return false; }
   const b = screen.getPrimaryDisplay().bounds;
   const r = lastForegroundRect;
-  return r.width >= b.width * 0.98 && r.height >= b.height * 0.98;
+  const covers = r.width >= b.width * 0.98 && r.height >= b.height * 0.98;
+  if (!covers) { perfDebugReason = 'foreground not fullscreen'; return false; }
+  // v5.5.2: browsers/desktop apps maximized != game. Exclude by title/class.
+  if (PERF_EXCLUDE_RE.test(lastForegroundTitle) || /Chrome_WidgetWin|MozillaWindowClass|CabinetWClass/.test(lastForegroundClass)) {
+    perfDebugReason = 'fullscreen but excluded app (browser/desktop): ' + (lastForegroundClass || 'title match');
+    return false;
+  }
+  perfDebugReason = 'fullscreen non-excluded app (game heuristic)';
+  return true;
 }
 function userBusyReason() {
   if (behavior.typing) return 'typing';

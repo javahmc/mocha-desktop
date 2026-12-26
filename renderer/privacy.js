@@ -40,6 +40,8 @@ function render() {
     ? '🎮 Gaming performance mode ON — near-zero footprint'
     : `Gaming performance mode: ${snap.perf.enabled ? 'armed' : 'off'}`;
   perfPill.classList.toggle('on', !!snap.perf.active);
+  perfPill.title = 'Perf debug: ' + (snap.perf.reason || '—');
+  if (snap.perf.reason) perfPill.textContent += ' · ' + snap.perf.reason;
 
   const wrap = $('sensors'); wrap.textContent = '';
   const card = el('section', 'card');
