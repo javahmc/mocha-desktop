@@ -25,6 +25,7 @@ const { spawn } = require('child_process');
 const updater = require('./modules/updater');
 const lifecycle = require('./modules/privacy-lifecycle');
 const diagnostics = require('./modules/diagnostics');
+const geometry = require('./modules/geometry');
 // Music dancing creates an AudioContext from a tray/IPC action, not a page
 // click; without this Chromium leaves it suspended. music.js also unlocks
 // on first click as a fallback.
@@ -33,12 +34,87 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const https = require('https');
+const { pathToFileURL } = require('url');
+// v5.5: pin userData so version swaps / portable-vs-installer never move
+// models+config to a different %APPDATA% folder (root cause of re-downloads).
+try {
+  if (process.platform === 'win32' && process.env.APPDATA) {
+    app.setPath('userData', path.join(process.env.APPDATA, 'MochaDesktop'));
+  }
+} catch (_) {}
+function migrateLegacyUserData() {
+  try {
+    if (process.platform !== 'win32' || !process.env.APPDATA) return;
+    const target = userDataDir();
+    for (const legacyName of ['mocha-desktop', 'Mocha Desktop', 'mochadesktop']) {
+      const legacy = path.join(process.env.APPDATA, legacyName);
+      if (legacy === target || !fs.existsSync(legacy)) continue;
+      for (const item of ['models', 'voice-profiles', 'animations',
+        'config.json', 'state.json', 'pending.json']) {
+        const from = path.join(legacy, item);
+        const to = path.join(target, item);
+        if (fs.existsSync(from) && !fs.existsSync(to)) {
+          fs.mkdirSync(target, { recursive: true });
+          fs.cpSync(from, to, { recursive: true });
+        }
+      }
+      // Merge: installed build may have created a fresh empty config before
+      // migration ran — never lose bridge spaceUrl/session config.
+      const legacyCfg = path.join(legacy, 'config.json');
+      const targetCfg = path.join(target, 'config.json');
+      if (fs.existsSync(legacyCfg) && fs.existsSync(targetCfg)) {
+        const oldC = JSON.parse(fs.readFileSync(legacyCfg, 'utf8'));
+        const newC = JSON.parse(fs.readFileSync(targetCfg, 'utf8'));
+        let changed = false;
+        for (const k of ['spaceUrl','bridgeUrl','bridgeToken']) {
+          if (!newC[k] && oldC[k]) { newC[k] = oldC[k]; changed = true; }
+        }
+        if (changed) fs.writeFileSync(targetCfg, JSON.stringify(newC, null, 2));
+      }
+    }
+  } catch (_) { /* migration is best-effort, never blocks launch */ }
+}
 
-const SIZES = {
-  S: { width: 280, height: 448 },
-  M: { width: 340, height: 544 },
-  L: { width: 420, height: 672 },
-};
+const SIZES = geometry.SIZES; // v5.5: width + aspect-locked stage heights
+let measuredBubbleH = geometry.DEFAULT_BUBBLE_H;
+function petWindowSize() {
+  return geometry.windowSize(state.size, {
+    scale: state.scale,
+    fullBody: config.fullBody !== false,
+    bubbleVisible: state.bubbleVisible,
+    bubbleHeight: measuredBubbleH,
+  });
+}
+function resizePetWindow() {
+  if (!win || win.isDestroyed()) return;
+  const size = petWindowSize();
+  const display = screen.getDisplayMatching(win.getBounds());
+  const next = geometry.anchoredBounds(win.getBounds(), size,
+    display.workArea, config.fullBody !== false);
+  win.setBounds(next);
+  state.bounds = { x: next.x, y: next.y };
+  saveState();
+  send('mocha:layout', { size: state.size, scale: state.scale, fullBody: config.fullBody !== false,
+    stageHeight: size.stageHeight });
+}
+function resetWindowSizePosition() {
+  if (!win || win.isDestroyed()) return;
+  state.size = 'M'; state.scale = 1; config.fullBody = true; state.bubbleVisible = true;
+  measuredBubbleH = geometry.DEFAULT_BUBBLE_H;
+  saveConfig();
+  const size = petWindowSize();
+  const display = screen.getPrimaryDisplay();
+  const pos = perchPosition(size, display);
+  win.setBounds(geometry.anchoredBounds(
+    { ...pos, width: size.width, height: size.height }, size,
+    display.workArea, true));
+  state.bounds = { x: win.getBounds().x, y: win.getBounds().y };
+  saveState(); showPet();
+  send('mocha:bubble', true);
+  send('mocha:layout', { size: 'M', fullBody: true, stageHeight: size.stageHeight });
+  send('mocha:size', 'M');
+  refreshTrayMenu();
+}
 const ANIM_STATES = ['idle', 'working', 'making', 'milestone', 'waking'];
 const REPLY_TIMEOUT_MS = 10 * 60 * 1000;
 const BRIDGE_POLL_MS = 5000;
@@ -290,6 +366,7 @@ function writeJsonSync(file, obj) {
 }
 
 function loadConfig() {
+  migrateLegacyUserData();
   try {
     if (!fs.existsSync(configPath())) {
       let seed = { ...DEFAULT_CONFIG };
@@ -375,7 +452,7 @@ function clampToWorkArea(bounds) {
 }
 
 function createWindow() {
-  const size = SIZES[state.size];
+  const size = petWindowSize();
   const pos = state.bounds && Number.isFinite(state.bounds.x)
     ? { x: state.bounds.x, y: state.bounds.y }
     : defaultPosition(size);
@@ -452,17 +529,26 @@ function sendRaw(channel, payload) {
 function setSize(key) {
   if (!SIZES[key] || !win) return;
   state.size = key;
-  const b = win.getBounds();
-  const size = SIZES[key];
-  const next = clampToWorkArea({
-    x: b.x + b.width - size.width,
-    y: b.y + b.height - size.height,
-    ...size,
-  });
-  win.setBounds(next);
-  state.bounds = { x: next.x, y: next.y };
-  saveState();
+  state.scale = SIZES[key].scale;
+  resizePetWindow();
   send('mocha:size', key);
+  refreshTrayMenu();
+}
+const RESIZE_QUIPS = ['Bigger Mocha, bigger aura ✦', 'Okayyy, I see you sizing me up 😭',
+  'Compact mode: still cute, just travel-sized.', 'XL Mocha. The desktop is MINE now.'];
+let lastResizeQuipAt = 0;
+function setScale(scale, final) {
+  if (!win) return;
+  state.scale = geometry.clampScale(scale);
+  const match = Object.keys(SIZES).find((k) => Math.abs(SIZES[k].scale - state.scale) < 0.02);
+  state.size = match || 'custom';
+  resizePetWindow();
+  if (final && Date.now() - lastResizeQuipAt > 4000) {
+    lastResizeQuipAt = Date.now();
+    send('mocha:quip', state.scale >= 1.45 ? RESIZE_QUIPS[3]
+      : state.scale <= 0.8 ? RESIZE_QUIPS[2]
+      : RESIZE_QUIPS[Math.floor(Math.random() * 2)]);
+  }
   refreshTrayMenu();
 }
 
@@ -492,6 +578,7 @@ function toggleBubble() {
   }
   saveState();
   send('mocha:bubble', state.bubbleVisible);
+  resizePetWindow();
   if (state.bubbleVisible) markAllRead();
 }
 
@@ -1004,10 +1091,12 @@ function buildMenu() {
       click: () => {
         config.fullBody = config.fullBody === false;
         saveConfig();
+        resizePetWindow();
         perchOnTaskbar(false);
         refreshTrayMenu();
       },
     },
+    { label: 'Reset window size/position', click: resetWindowSizePosition },
     { label: 'Cat parade! 🐾', click: () => { showPet(); gremlinCommand('cat-parade', { force: true }); } },
     {
       label: 'New outfit (local GPU) ✦',
@@ -1654,8 +1743,7 @@ function heroClipPayload() {
   try { assignments = animationStudio ? animationStudio.assignments() : {}; } catch (_) {}
   const entry = assignments && assignments.startup;
   const file = typeof entry === 'string' ? entry : entry && (entry.file || entry.path);
-  const toUrl = (p) => 'file:///' + String(p).replace(/\\/g, '/')
-    .split('/').map(encodeURIComponent).join('/');
+  const toUrl = (p) => pathToFileURL(String(p)).href; // v5.5: correct Windows drive URL
   return {
     clipUrl: file ? toUrl(file) : null,
     placeholder: !file,
@@ -1663,6 +1751,12 @@ function heroClipPayload() {
   };
 }
 function openHero() {
+  try { openHeroInner(); } catch (err) {
+    try { diagnostics.log('hero-open-failed', { error: String(err && err.message || err) }); } catch (_) {}
+    heroWin = null; showPet(); // hero must never take the pet down
+  }
+}
+function openHeroInner() {
   if (heroWin && !heroWin.isDestroyed()) { heroWin.focus(); return; }
   const display = screen.getPrimaryDisplay();
   heroWin = new BrowserWindow({
@@ -1681,7 +1775,13 @@ function openHero() {
       sandbox: true,
     },
   });
-  heroWin.loadFile(path.join(__dirname, 'renderer', 'hero.html'));
+  heroWin.loadFile(path.join(__dirname, 'renderer', 'hero.html'))
+    .catch((err) => { try { diagnostics.log('hero-load-failed', { error: String(err) }); } catch (_) {} closeHero(); });
+  heroWin.webContents.on('render-process-gone', (_e, details) => {
+    try { diagnostics.log('hero-renderer-gone', details || {}); } catch (_) {}
+    closeHero(); showPet();
+  });
+  heroWin.on('unresponsive', () => { closeHero(); showPet(); });
   heroWin.once('ready-to-show', () => {
     if (!heroWin || heroWin.isDestroyed()) return;
     heroWin.show();
@@ -1697,6 +1797,15 @@ function closeHero() {
   if (heroWin && !heroWin.isDestroyed()) heroWin.close();
 }
 ipcMain.on('mocha:hero-done', closeHero);
+ipcMain.handle('mocha:update-restart', () => {
+  if (pending.size > 0 || perfActive) return { ok: false, reason: 'busy' };
+  saveState(); saveConfig();
+  return { ok: updater.restartToUpdate() };
+});
+ipcMain.handle('mocha:update-later', () => ({ ok: true }));
+ipcMain.on('mocha:resize', (_e, payload) => {
+  if (payload && payload.scale != null) setScale(payload.scale, !!payload.final);
+});
 
 /* ---------- prompt flow ---------- */
 function appendPromptQueue(entry) {
@@ -2352,10 +2461,10 @@ function setDnd(active, reason) {
   if (active) {
     cancelMovement();
     sendRaw('mocha:perf-mode', { active: true, dnd: true }); // small + still
-    if (win && !win.isDestroyed() && state.size !== 'S') { dndPrevSize = state.size; setSize('S'); }
+    if (win && !win.isDestroyed() && state.size !== 'S') { dndPrevSize = state.scale || 1; setSize('S'); }
   } else {
     if (!perfActive) sendRaw('mocha:perf-mode', { active: false });
-    if (dndPrevSize && win && !win.isDestroyed()) { setSize(dndPrevSize); dndPrevSize = null; }
+    if (dndPrevSize && win && !win.isDestroyed()) { setScale(dndPrevSize, false); dndPrevSize = null; }
     const summary = heldTracker.summary();
     heldTracker.reset();
     if (summary) sendRaw('mocha:quip', summary);
@@ -2996,6 +3105,7 @@ ipcMain.handle('mocha:init', () => ({
   assetsDir: assetsDir(),
   size: state.size,
   bubbleVisible: state.bubbleVisible,
+  layout: { fullBody: config.fullBody !== false, scale: state.scale, stageHeight: petWindowSize().stageHeight },
   bridgeConfigured: !!(config.spaceUrl || config.bridgeUrl),
   bridgeReady,
   spaceUrl: config.spaceUrl,
@@ -3039,6 +3149,13 @@ ipcMain.handle('mocha:init', () => ({
   privacy: { masterPause: sensorsPaused(), dnd: dndActive, perf: perfActive },
 }));
 
+ipcMain.on('mocha:bubble-height', (_e, h) => {
+  const v = Math.round(Number(h) || 0);
+  if (v > 40 && Math.abs(v - measuredBubbleH) > 2) {
+    measuredBubbleH = Math.min(geometry.MAX_BUBBLE_H, v);
+    if (state.bubbleVisible) resizePetWindow();
+  }
+});
 ipcMain.handle('mocha:send-prompt', async (_e, payload) => {
   // v1 sent a bare string; v2 sends { text, image: {name, dataUrl} | null }.
   const text = typeof payload === 'string'
@@ -3190,11 +3307,24 @@ if (!gotLock) {
     applyStartWithWindows();
     createWindow();
     createTray();
+    try {
+      const curVersion = app.getVersion();
+      if (state.lastVersion && state.lastVersion !== curVersion) {
+        setTimeout(() => send('mocha:quip',
+          'Updated to v' + curVersion + ' ✦ mechanic era: transparent dance, '
+          + 'legs fixed, models persist, installer behaves. Same Mocha, new tricks.'), 3500);
+      }
+      state.lastVersion = curVersion; saveState();
+    } catch (_) {}
     updater.init({
       app,
       getConfig: () => config,
       say: (text) => send('mocha:quip', text),
-      onState: () => refreshTrayMenu(),
+      onState: (s) => {
+        refreshTrayMenu();
+        send('mocha:update-state', { ...s, quiet: quietMode(),
+          busy: pending.size > 0 });
+      },
     });
 
     // Background bridge: load the space hidden; session persists.

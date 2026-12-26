@@ -117,8 +117,8 @@ async function main() {
   // Fake an installed XTTS env + a fake worker process speaking JSON-lines.
   const xttsDir = path.join(tmp, 'models', 'xtts');
   fs.mkdirSync(path.join(xttsDir, 'python'), { recursive: true });
-  fs.writeFileSync(path.join(xttsDir, 'python', 'python.exe'), 'fake');
-  fs.writeFileSync(path.join(xttsDir, 'installed.json'), '{}');
+  fs.writeFileSync(path.join(xttsDir, 'python', 'python.exe'), 'x'.repeat(20000));
+  fs.writeFileSync(path.join(xttsDir, 'installed.json'), JSON.stringify({fake:'x'.repeat(50)}));
   let workerCalls = 0;
   const fakeSpawn = () => {
     const proc = new EventEmitter();

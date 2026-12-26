@@ -22,7 +22,7 @@ const SCENES = [
   { id: 'beach',   name: 'Beach Sunset',       file: 'ambient-beach.webp',   video: 'ambient-beach.mp4',   kb: 'kb-left', day: 4, night: 2 },
   { id: 'study',   name: 'Lofi Study Desk',    file: 'ambient-study.webp',   video: 'ambient-study.mp4',   kb: 'kb-zoom', day: 3, night: 3 },
   // v5.3 music super-idle hero dance: weight 0 = mood-only, never random.
-  { id: 'dance',   name: 'Dance Party ♪',      file: '../mocha-still.webp', video: '../dance.mp4',        kb: '',        day: 0, night: 0 },
+  { id: 'dance',   name: 'Dance Party ♪',      file: '../mocha-still.webp', video: '../dance.webm',        kb: '',        day: 0, night: 0 },
 ];
 
 const prefs = {

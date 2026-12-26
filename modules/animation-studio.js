@@ -232,6 +232,14 @@ const OVERNIGHT_PRESETS = [
       'wheel, locs flowing in the wind, singing along happily, palm trees ' +
       'and city lights passing in the background, seamless driving loop'),
   },
+  {
+    id: 'mechanic-update', label: 'Mechanic Mocha — update mode',
+    state: 'custom', preset: 'standard', backend: 'wan', keyBackground: true,
+    prompt: presetPrompt(
+      'full body, pink overalls over star crop top, holding an oversized chrome wrench, '
+      + 'fixing a glowing pink laptop, sparks and star confetti popping, tongue-out '
+      + 'concentrated grin, locs in a high ponytail with star clips, loopable'),
+  },
 ];
 
 /* Model filenames the workflows expect (see setupGuide for sources). */

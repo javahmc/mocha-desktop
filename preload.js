@@ -13,6 +13,11 @@ contextBridge.exposeInMainWorld('mocha', {
   typing: (focused, hasText) => ipcRenderer.send('mocha:typing', { focused, hasText }),
   interacted: () => ipcRenderer.send('mocha:interacted'),
   toggleScreenAware: () => ipcRenderer.send('mocha:toggle-screen-aware'),
+  reportBubbleHeight: (h) => ipcRenderer.send('mocha:bubble-height', h),
+  cancelVoiceSetup: () => ipcRenderer.invoke('mocha:voice-local-cancel-setup'),
+  updateRestart: () => ipcRenderer.invoke('mocha:update-restart'),
+  updateLater: () => ipcRenderer.invoke('mocha:update-later'),
+  resize: (scale, final) => ipcRenderer.send('mocha:resize', { scale, final }),
   // v5 local voice + brain
   voiceLocalStatus: () => ipcRenderer.invoke('mocha:voice-local-status'),
   voiceLocalSetup: (opts) => ipcRenderer.invoke('mocha:voice-local-setup', opts),
@@ -101,7 +106,7 @@ contextBridge.exposeInMainWorld('mocha', {
   on: (channel, handler) => {
     const allowed = [
       'mocha:reply', 'mocha:prompt-ack', 'mocha:animate',
-      'mocha:bubble', 'mocha:size', 'mocha:status', 'mocha:restored',
+      'mocha:bubble', 'mocha:size', 'mocha:layout', 'mocha:update-state', 'mocha:status', 'mocha:restored',
       'mocha:quip', 'mocha:behavior',
       'mocha:screen-aware', 'mocha:capture-cue', 'mocha:activity', 'mocha:unread',
       'mocha:music', 'mocha:foreground-window', 'mocha:gremlin',

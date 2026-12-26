@@ -185,8 +185,8 @@ function makeStudio(overrides) {
   ok('states list', STUDIO_STATES.includes('startup') &&
     STUDIO_STATES.includes('custom') && STUDIO_STATES.length === 11 &&
     STUDIO_STATES.includes('dance-slow') && STUDIO_STATES.includes('dance-fast'));
-  ok('overnight presets: 10 incl BPM dance tiers, locked style, hero keeps scene',
-    OVERNIGHT_PRESETS.length === 10 &&
+  ok('overnight presets: 11 incl BPM dance tiers + mechanic, locked style, hero keeps scene',
+    OVERNIGHT_PRESETS.length === 11 &&
     ['dance-slow','dance-mid','dance-fast'].every((id) =>
       OVERNIGHT_PRESETS.some((p) => p.id === id && p.state === id)) &&
     OVERNIGHT_PRESETS.every((p) => /mocha-brown skin/.test(p.prompt) &&
@@ -233,7 +233,7 @@ function makeStudio(overrides) {
   const presetJobs = c.studio.enqueuePresets();
   const presetJobs2 = c.studio.enqueuePresets();
   ok('enqueuePresets adds batch once (dedupe)',
-    presetJobs.length === 10 && presetJobs2.length === 0,
+    presetJobs.length === 11 && presetJobs2.length === 0,
     presetJobs.length + '/' + presetJobs2.length);
 
   /* ---- overnight gate ---- */

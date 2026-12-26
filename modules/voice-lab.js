@@ -287,8 +287,10 @@ function createVoiceLab(opts) {
   /* ---------------- XTTS setup ---------------- */
 
   function xttsInstalled() {
-    return fs.existsSync(pythonExe)
-      && fs.existsSync(path.join(xttsDir, 'installed.json'));
+    try {
+      return fs.statSync(pythonExe).size > 10000
+        && fs.statSync(path.join(xttsDir, 'installed.json')).size > 10;
+    } catch (_) { return false; }
   }
 
   function status() {

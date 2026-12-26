@@ -178,37 +178,65 @@ function listFilesRecursive(dir, ext, maxDepth) {
   return out.sort();
 }
 
-/* ---------------- downloader (progress callback, .part + rename) ------- */
-function downloadFile(url, destPath, onProgress, redirectsLeft) {
+/* v5.5 persistence: a model counts as installed only if present AND
+ * plausibly complete (size floor). Valid files are NEVER re-downloaded;
+ * setup state manifest lives beside models in %APPDATA%\MochaDesktop. */
+const MIN_SIZES = { exe: 10000, onnx: 1024*1024, json: 100,
+  'base.en': 10*1024*1024, 'tiny.en': 5*1024*1024, 'small.en': 40*1024*1024 };
+function validFile(p, minBytes) {
+  try { return !!p && fs.statSync(p).size >= (minBytes || 1); } catch (_) { return false; }
+}
+function sha256File(p) {
+  return new Promise((resolve) => {
+    const h = crypto.createHash('sha256');
+    const rs = fs.createReadStream(p);
+    rs.on('data', (d) => h.update(d));
+    rs.on('end', () => resolve(h.digest('hex')));
+    rs.on('error', () => resolve(null));
+  });
+}
+
+/* ---------------- downloader (resume .part via Range, cancellable) ---- */
+function downloadFile(url, destPath, onProgress, redirectsLeft, control) {
   const left = redirectsLeft == null ? 8 : redirectsLeft;
+  const ctl = control || {};
   return new Promise((resolve, reject) => {
     fs.mkdirSync(path.dirname(destPath), { recursive: true });
     const part = destPath + '.part';
-    const req = https.get(url, {
-      headers: { 'User-Agent': 'MochaDesktop/5.0 (local voice setup)' },
-    }, (res) => {
-      if ([301, 302, 303, 307, 308].includes(res.statusCode)
-          && res.headers.location) {
+    let offset = 0;
+    try { offset = fs.statSync(part).size; } catch (_) {}
+    const headers = { 'User-Agent': 'MochaDesktop/5.5 (local voice setup)' };
+    if (offset > 0) headers.Range = 'bytes=' + offset + '-';
+    const req = https.get(url, { headers }, (res) => {
+      if ([301,302,303,307,308].includes(res.statusCode) && res.headers.location) {
         res.resume();
         if (left <= 0) return reject(new Error('Too many redirects for ' + url));
-        return resolve(downloadFile(
-          new URL(res.headers.location, url).toString(),
-          destPath, onProgress, left - 1));
+        return resolve(downloadFile(new URL(res.headers.location, url).toString(),
+          destPath, onProgress, left - 1, ctl));
       }
-      if (res.statusCode !== 200) {
+      if (res.statusCode === 416 && offset > 0) { // .part already complete
+        res.resume();
+        try { fs.renameSync(part, destPath); return resolve(destPath); }
+        catch (err) { return reject(err); }
+      }
+      if (res.statusCode !== 200 && res.statusCode !== 206) {
         res.resume();
         return reject(new Error(`Download failed (HTTP ${res.statusCode}): ${url}`));
       }
-      const total = Number(res.headers['content-length']) || 0;
-      let received = 0;
+      const resumed = res.statusCode === 206 && offset > 0;
+      if (!resumed) offset = 0;
+      const total = (Number(res.headers['content-length']) || 0) + offset;
+      let received = offset;
       let lastReport = 0;
-      const out = fs.createWriteStream(part);
+      const out = fs.createWriteStream(part, { flags: resumed ? 'a' : 'w' });
+      ctl.cancel = () => { try { req.destroy(new Error('Download cancelled')); } catch (_) {} };
+      if (ctl.cancelled) return ctl.cancel();
       res.on('data', (chunk) => {
         received += chunk.length;
         const now = Date.now();
         if (onProgress && (now - lastReport > 250 || received === total)) {
           lastReport = now;
-          onProgress({ received, total,
+          onProgress({ received, total, resumed,
             pct: total ? Math.round((received / total) * 100) : null });
         }
       });
@@ -218,8 +246,10 @@ function downloadFile(url, destPath, onProgress, redirectsLeft) {
         catch (err) { reject(err); }
       }));
       out.on('error', reject);
-      res.on('error', reject);
+      res.on('error', (err) => { out.close(); reject(err); }); // .part kept for resume
     });
+    ctl.cancel = () => { try { req.destroy(new Error('Download cancelled')); } catch (_) {} };
+    if (ctl.cancelled) ctl.cancel();
     req.on('error', reject);
     req.setTimeout(60000, () => req.destroy(new Error('Download timed out: ' + url)));
   });
@@ -257,6 +287,7 @@ function createVoiceLocal(opts) {
   const tmpDir = path.join(userDataDir, 'tmp');
 
   let setupInFlight = null;
+  let setupControl = null;
   const activeProcs = new Set();
 
   function cfg(key, fallback) {
@@ -268,7 +299,7 @@ function createVoiceLocal(opts) {
     const piperExe = findFileRecursive(piperDir,
       platform === 'win32' ? ['piper.exe'] : ['piper', 'piper.exe']);
     const voices = listFilesRecursive(piperDir, '.onnx')
-      .filter((f) => fs.existsSync(f + '.json'))
+      .filter((f) => validFile(f, MIN_SIZES.onnx) && validFile(f + '.json', MIN_SIZES.json))
       .map((f) => ({ name: path.basename(f, '.onnx'), path: f }));
     const preferred = cfg('voicePiperVoice', DOWNLOADS.piperVoice.name);
     const voice = voices.find((v) => v.name === preferred) || voices[0] || null;
@@ -279,14 +310,14 @@ function createVoiceLocal(opts) {
     const sttModels = {};
     for (const key of Object.keys(DOWNLOADS.whisperModels)) {
       const p = path.join(whisperDir, DOWNLOADS.whisperModels[key].file);
-      sttModels[key] = fs.existsSync(p) ? p : null;
+      sttModels[key] = validFile(p, MIN_SIZES[key]) ? p : null;
     }
     return {
-      piper: { exe: piperExe, voices, voice,
-        ready: !!(piperExe && voice) },
-      whisper: { exe: whisperExe, models: sttModels,
-        dictationReady: !!(whisperExe && (sttModels['base.en'] || sttModels['small.en'])),
-        wakeReady: !!(whisperExe && sttModels['tiny.en']) },
+      piper: { exe: validFile(piperExe, MIN_SIZES.exe) ? piperExe : null, voices, voice,
+        ready: !!(validFile(piperExe, MIN_SIZES.exe) && voice) },
+      whisper: { exe: validFile(whisperExe, MIN_SIZES.exe) ? whisperExe : null, models: sttModels,
+        dictationReady: !!(validFile(whisperExe, MIN_SIZES.exe) && (sttModels['base.en'] || sttModels['small.en'])),
+        wakeReady: !!(validFile(whisperExe, MIN_SIZES.exe) && sttModels['tiny.en']) },
       dirs: { piperDir, whisperDir },
     };
   }
@@ -467,6 +498,30 @@ function createVoiceLocal(opts) {
       { timeoutMs: 180000, cwd: destDir });
   }
 
+  async function writeManifest() {
+    try {
+      const d = detect();
+      const files = [d.piper.exe, d.piper.voice && d.piper.voice.path,
+        d.piper.voice && d.piper.voice.path + '.json', d.whisper.exe,
+        ...Object.values(d.whisper.models)].filter(Boolean);
+      const entries = {};
+      for (const f of files) {
+        entries[path.relative(userDataDir, f)] = {
+          size: fs.statSync(f).size, sha256: await sha256File(f) };
+      }
+      const manifestPath = path.join(userDataDir, 'models', 'setup-state.json');
+      fs.mkdirSync(path.dirname(manifestPath), { recursive: true });
+      fs.writeFileSync(manifestPath, JSON.stringify(
+        { version: 1, updatedAt: new Date().toISOString(), files: entries }, null, 2));
+    } catch (_) { /* manifest is advisory; size-validated detect is authority */ }
+  }
+  function cancelSetup() {
+    if (!setupControl) return { ok: false, error: 'No download running' };
+    setupControl.cancelled = true;
+    if (setupControl.cancel) setupControl.cancel();
+    return { ok: true, cancelled: true };
+  }
+
   /* First-run setup. EXPLICIT ONLY (tray click / Coffee asks) — nothing
    * here runs on boot. Idempotent: existing files are skipped.
    * opts: { includeStt=true, includeWake=true, includeSmall=false,
@@ -475,6 +530,10 @@ function createVoiceLocal(opts) {
     if (setupInFlight) return setupInFlight;
     const so = setupOpts || {};
     const report = (p) => { try { so.onProgress && so.onProgress(p); } catch (_) {} };
+    setupControl = { cancelled: false, cancel: null };
+    const ctl = setupControl;
+    const dl = (url, dest, progress) =>
+      downloadImpl(url, dest, progress, undefined, ctl);
     setupInFlight = (async () => {
       const steps = [];
       const d0 = detect();
@@ -503,23 +562,23 @@ function createVoiceLocal(opts) {
             label: 'Downloading ' + step + '…', ...p });
           if (step === 'piper-binary') {
             const zip = path.join(piperDir, 'piper_windows_amd64.zip');
-            await downloadImpl(DOWNLOADS.piperZip.url, zip, progress);
+            await dl(DOWNLOADS.piperZip.url, zip, progress);
             report({ phase: step, label: 'Extracting Piper…' });
             const un = await unzip(zip, piperDir);
             if (!un.ok) throw new Error(un.error);
             try { fs.unlinkSync(zip); } catch (_) {}
           } else if (step === 'piper-voice') {
             const vDir = path.join(piperDir, 'voices');
-            await downloadImpl(DOWNLOADS.piperVoice.onnx,
+            await dl(DOWNLOADS.piperVoice.onnx,
               path.join(vDir, DOWNLOADS.piperVoice.name + '.onnx'), progress);
-            await downloadImpl(DOWNLOADS.piperVoice.json,
+            await dl(DOWNLOADS.piperVoice.json,
               path.join(vDir, DOWNLOADS.piperVoice.name + '.onnx.json'), progress);
           } else if (step === 'whisper-binary') {
             const url = fetchImpl
               ? await resolveWhisperZipUrl(fetchImpl)
               : DOWNLOADS.whisperZip.fallbackUrl;
             const zip = path.join(whisperDir, 'whisper-bin-x64.zip');
-            await downloadImpl(url, zip, progress);
+            await dl(url, zip, progress);
             report({ phase: step, label: 'Extracting whisper.cpp…' });
             const un = await unzip(zip, whisperDir);
             if (!un.ok) throw new Error(un.error);
@@ -527,10 +586,11 @@ function createVoiceLocal(opts) {
           } else if (step.startsWith('whisper-')) {
             const key = step.slice('whisper-'.length);
             const m = DOWNLOADS.whisperModels[key];
-            await downloadImpl(m.url, path.join(whisperDir, m.file), progress);
+            await dl(m.url, path.join(whisperDir, m.file), progress);
           }
           report({ phase: step, label: step + ' done', pct: 100 });
         }
+        await writeManifest();
         const st = status();
         report({ phase: 'done',
           label: st.piperReady
@@ -544,6 +604,7 @@ function createVoiceLocal(opts) {
         return { ok: false, error: msg, status: status() };
       } finally {
         setupInFlight = null;
+        setupControl = null;
       }
     })();
     return setupInFlight;
@@ -565,6 +626,7 @@ function createVoiceLocal(opts) {
         },
       });
     });
+    ipcMain.handle('mocha:voice-local-cancel-setup', () => cancelSetup());
     ipcMain.handle('mocha:voice-local-speak', (_e, payload) =>
       synthesize(payload && payload.text, payload || {}));
     ipcMain.handle('mocha:voice-local-transcribe', (_e, payload) => {
@@ -588,7 +650,7 @@ function createVoiceLocal(opts) {
     activeProcs.clear();
   }
 
-  return { status, detect, setup, synthesize, transcribe,
+  return { status, detect, setup, cancelSetup, synthesize, transcribe,
     registerIpc, dispose, dirs: { piperDir, whisperDir, ttsCacheDir, tmpDir } };
 }
 
@@ -596,6 +658,6 @@ module.exports = {
   createVoiceLocal,
   DOWNLOADS,
   _test: { speakable, cleanTranscript, matchWakePhrase,
-    buildPiperArgs, buildWhisperArgs, isWavBuffer,
+    buildPiperArgs, buildWhisperArgs, isWavBuffer, validFile, MIN_SIZES, downloadFile,
     findFileRecursive, resolveWhisperZipUrl },
 };

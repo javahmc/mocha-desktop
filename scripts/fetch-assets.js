@@ -9,7 +9,7 @@ const { execFileSync } = require('child_process');
 const root = path.join(__dirname, '..');
 const packDir = path.join(root, 'assets-pack');
 const assetsDir = path.join(root, 'assets');
-if (fs.existsSync(path.join(assetsDir, 'idle.webm')) && fs.existsSync(path.join(assetsDir, 'dance.mp4'))) {
+if (fs.existsSync(path.join(assetsDir, 'idle.webm')) && fs.existsSync(path.join(assetsDir, 'dance.webm'))) {
   console.log('[fetch-assets] assets/ already present, skipping');
   process.exit(0);
 }

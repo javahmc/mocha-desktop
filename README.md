@@ -736,3 +736,44 @@ Idle mood profiles (tray → Ambient Mode → Idle mood, or
   **Copy diagnostic bundle** (redacted: no secrets, emails, personal
   paths, or space URL) to paste to Mocha, and a startup bubble +
   notification if the last session crashed.
+
+## v5.5 — transparent dance, full-body geometry, model persistence
+
+- **Dance clip alpha-keyed**: `assets/dance.webm` is a transparent VP9
+  WebM (AI segmentation matte, temporal smoothing, magenta despill) —
+  no pink stage card/rectangle. Confetti returns as a CSS particle layer.
+- **Full-body geometry fix**: window height is now dynamic —
+  padding + measured speech-bubble height + aspect-locked character
+  stage — and resizes when the bubble opens/closes, size changes, or
+  Full body toggles, anchored so her feet stay planted and clamped to
+  the work area (hidden taskbar included). Waist-up state clips sit in
+  the top of the stage with a legs layer below, so pants + platforms
+  are visible. Tray → **Reset window size/position** recovers any
+  weird saved bounds. Geometry math is unit-tested at S/M/L on 1080p.
+- **Models never re-download**: userData is pinned to
+  `%APPDATA%\MochaDesktop` (legacy folders migrated), installed models
+  are detected by existence + size validation, setup writes
+  `models\setup-state.json` (sizes + SHA-256), downloads resume partial
+  `.part` files via HTTP Range, and the bubble shows a **Cancel
+  download** button during setup. XTTS setup exits early when already
+  installed. Version swaps do not reset any of this.
+- **Mechanic update mode**: while an update downloads she goes mechanic
+  (wrench + sparks overlay, progress bar in the bubble, "upgrading
+  myself…"); when ready she asks "restart me?" with **Restart now /
+  Later** — silent badge under DND/gaming, never forced while typing, a
+  prompt is pending, or a game is fullscreen. Restart preserves
+  state/position; on return she announces the new version + changelog.
+  Animation Studio gains a mechanic-update overnight preset.
+- **Installed-build fixes**: asset URLs no longer percent-encode the
+  Windows drive colon (the invisible-Mocha bug), the still image always
+  falls back instead of showing a broken-image icon, legacy
+  `%APPDATA%\mocha-desktop` config (bridge spaceUrl) is merged/migrated
+  so the bridge survives portable→installed, the hero overlay is fully
+  isolated (crash/timeout falls back to the pet and logs), and the NSIS
+  installer is per-user/no-admin, prompts to close a running Mocha
+  instead of dying with "Can't initialize plug-ins directory", and
+  never deletes AppData on uninstall.
+- **Quick resize**: drag the pink corner handle, Ctrl+mouse-wheel over
+  Mocha, bubble size slider, or tray S/M/L/XL presets. Continuous
+  70–160% scale, aspect locked, full body preserved, persisted across
+  launches, with live-preview quips.

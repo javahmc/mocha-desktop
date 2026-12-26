@@ -38,6 +38,16 @@ function Report([int]$Pct, [string]$Label) {
 }
 
 try {
+  $installedMarker = Join-Path $InstallDir 'installed.json'
+  $pythonExeEarly = Join-Path $InstallDir 'python\python.exe'
+  if ((Test-Path $installedMarker) -and (Test-Path $pythonExeEarly)) {
+    & $pythonExeEarly -c "import torch, TTS" 2>$null
+    if ($LASTEXITCODE -eq 0) {
+      Report 100 'XTTS already set up — nothing to download'
+      Write-Output 'MOCHA_DONE|XTTS already set up'
+      exit 0
+    }
+  }
   $pythonDir = Join-Path $InstallDir 'python'
   $pythonExe = Join-Path $pythonDir 'python.exe'
   New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
@@ -71,7 +81,7 @@ try {
     & $pythonExe $getPip --no-warn-script-location | Out-Null
     Remove-Item $getPip -Force -ErrorAction SilentlyContinue
   }
-  & $pythonExe -m pip install --upgrade pip setuptools wheel --quiet
+  # v5.5: no pip self-upgrade on re-runs (avoids surprise re-downloads)
 
   # ---- 3. PyTorch with CUDA (RTX 3080) --------------------------------
   Report 15 'Installing PyTorch CUDA (~2.5GB, the big one — go get coffee)…'

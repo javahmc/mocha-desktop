@@ -38,6 +38,18 @@
         <button id="attachment-remove" type="button" title="Remove image">✕</button>
       </div>
       <div id="status-line"></div>
+      <label id="size-row" title="Resize Mocha">size
+        <input id="size-slider" type="range" min="70" max="160" value="100" />
+      </label>
+      <button id="download-cancel" type="button" hidden>Cancel download</button>
+      <div id="update-panel" hidden>
+        <div id="update-label">upgrading myself…</div>
+        <div id="update-bar"><div id="update-fill"></div></div>
+        <div id="update-actions" hidden>
+          <button id="update-restart" type="button">Restart now</button>
+          <button id="update-later" type="button">Later</button>
+        </div>
+      </div>
       <div id="composer">
         <textarea id="prompt" rows="2"
           placeholder="Talk to me, Coffee… (Enter to send)"></textarea>
@@ -63,9 +75,13 @@
     <section id="stage" title="Drag to move · click for a quip · right-click for menu">
       <div id="zzz" hidden>Z<span>z</span><span>z</span></div>
       <div id="stage-badge" hidden title="Unread replies">0</div>
-      <img id="still" alt="Mocha" draggable="false" />
+      <img id="legs" alt="" draggable="false" />
+      <img id="still" alt="" draggable="false" />
+      <div id="dance-confetti" hidden></div>
+      <div id="mechanic" hidden><span id="wrench">🔧</span><span id="sparks">✦ ✧ ✦</span></div>
       <video id="video-a" class="clip active" muted loop autoplay playsinline></video>
       <video id="video-b" class="clip" muted loop autoplay playsinline></video>
+      <div id="resize-handle" title="Drag to resize Mocha"></div>
     </section>
   </div>
   <script src="music.js"></script>

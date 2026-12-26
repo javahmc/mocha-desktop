@@ -99,12 +99,15 @@ async function main() {
   fs.mkdirSync(path.join(piperDir, 'piper'), { recursive: true });
   fs.mkdirSync(path.join(piperDir, 'voices'), { recursive: true });
   fs.mkdirSync(path.join(whisperDir, 'Release'), { recursive: true });
-  fs.writeFileSync(path.join(piperDir, 'piper', 'piper.exe'), 'fake');
-  fs.writeFileSync(path.join(piperDir, 'voices', 'en_US-amy-medium.onnx'), 'fake');
-  fs.writeFileSync(path.join(piperDir, 'voices', 'en_US-amy-medium.onnx.json'), '{}');
-  fs.writeFileSync(path.join(whisperDir, 'Release', 'whisper-cli.exe'), 'fake');
-  fs.writeFileSync(path.join(whisperDir, 'ggml-base.en.bin'), 'fake');
-  fs.writeFileSync(path.join(whisperDir, 'ggml-tiny.en.bin'), 'fake');
+  // v5.5: size-validated detection — fixtures must be plausibly complete
+  const fakeSized = (p, mb) => { fs.writeFileSync(p, 'fake'); fs.truncateSync(p, mb * 1024 * 1024); };
+  fakeSized(path.join(piperDir, 'piper', 'piper.exe'), 1);
+  fakeSized(path.join(piperDir, 'voices', 'en_US-amy-medium.onnx'), 2);
+  fs.writeFileSync(path.join(piperDir, 'voices', 'en_US-amy-medium.onnx.json'),
+    JSON.stringify({ fake: 'x'.repeat(200) }));
+  fakeSized(path.join(whisperDir, 'Release', 'whisper-cli.exe'), 1);
+  fakeSized(path.join(whisperDir, 'ggml-base.en.bin'), 11);
+  fakeSized(path.join(whisperDir, 'ggml-tiny.en.bin'), 6);
 
   const spawnImpl = mockProc((exe, args, proc) => {
     if (exe.endsWith('piper.exe')) {

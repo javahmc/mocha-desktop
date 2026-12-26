@@ -6,10 +6,10 @@ const CLIPS = {
   working: 'working.webm',
   making: 'making.webm',
   milestone: 'milestone.webm',
-  dancing: 'dance.mp4', // mid-tier (90-125 BPM) dedicated dance clip
-  'dance-slow': 'dance.mp4', // <90 sway/groove: CSS variant until Studio render assigned
-  'dance-mid': 'dance.mp4',  // 90-125 bounce: existing clip
-  'dance-fast': 'dance.mp4', // >125 hype/jump: CSS variant until Studio render assigned
+  dancing: 'dance.webm', // mid-tier (90-125 BPM) dedicated dance clip
+  'dance-slow': 'dance.webm', // <90 sway/groove: CSS variant until Studio render assigned
+  'dance-mid': 'dance.webm',  // 90-125 bounce: existing clip
+  'dance-fast': 'dance.webm', // >125 hype/jump: CSS variant until Studio render assigned
   waking: 'waking.webm',
   // v5.3 Animation Studio assignable states (defaults until a render is assigned)
   sleepy: 'idle.webm',
@@ -77,6 +77,8 @@ let activityStatus = 'disconnected';
 let unreadCount = 0;
 let attachment = null; // {name, dataUrl}
 let bubbleWanted = true; // gremlin perch tucks bubble temporarily
+let fullBodyOn = true;
+let currentScale = 1;
 let initGremlin = null;
 
 function assetUrl(file) {
@@ -85,7 +87,11 @@ function assetUrl(file) {
   if (/^file:\/\//i.test(file)) return file;
   const isAbs = /^[a-zA-Z]:[\\/]/.test(file) || file.startsWith('/');
   const p = (isAbs ? file : assetsBase + '/' + file).replace(/\\/g, '/');
-  return 'file://' + (p.startsWith('/') ? '' : '/') + p.split('/').map(encodeURIComponent).join('/');
+  // v5.5: never percent-encode the Windows drive colon (C%3A broke installed
+  // build asset loads -> invisible Mocha). Encode segments, keep "C:" intact.
+  const segs = p.split('/').map((seg, i) =>
+    (i === 0 && /^[a-zA-Z]:$/.test(seg)) ? seg : encodeURIComponent(seg));
+  return 'file://' + (p.startsWith('/') ? '' : '/') + segs.join('/');
 }
 
 function isSleepyHour(d = new Date()) {
@@ -156,8 +162,15 @@ function playState(state, { force = false } = {}) {
       && videos[activeVideo].classList.contains('active')) { applyRate(); return; }
   const gen = ++animGen;
   currentState = state;
-  $('stage').classList.toggle('dance-stage',
-    state.startsWith('dance') && !clipAssignments[state]);
+  // v5.5: dance clip is alpha-keyed transparent WebM — no stage card.
+  $('stage').classList.remove('dance-stage');
+  const isDance = state.startsWith('dance');
+  $('stage').classList.toggle('full-body', fullBodyOn);
+  $('stage').classList.toggle('dance-full', isDance);
+  const legsEl = $('legs');
+  if (legsEl) legsEl.style.opacity = (fullBodyOn && !isDance && !clipAssignments[state]) ? '1' : '0';
+  const conf = $('dance-confetti');
+  if (conf) conf.hidden = !isDance;
   const assigned = clipAssignments[state];
   $('stage').classList.toggle('clip-blend-screen',
     !!(assigned && typeof assigned === 'object' && assigned.keyed === false));
@@ -534,7 +547,22 @@ document.addEventListener('contextmenu', (e) => {
   appEl.className = 'size-' + init.size;
   bubbleEl.classList.toggle('hidden', !init.bubbleVisible);
   if (init.studioAssignments) applyClipAssignments(init.studioAssignments);
+  stillEl.onerror = () => {
+    if (!stillEl.dataset.fallback) {
+      stillEl.dataset.fallback = '1';
+      stillEl.src = '../assets/mocha-still.webp'; // asar-relative fallback
+    } else { stillEl.style.visibility = 'hidden'; } // never broken-image icon
+  };
   stillEl.src = assetUrl('mocha-still.webp');
+  const legsInit = $('legs'); if (legsInit) { legsInit.onerror = () => { legsInit.style.display = 'none'; }; legsInit.src = assetUrl('legs.webp'); }
+  if (init.layout) applyLayout(init.layout);
+  if (window.ResizeObserver) {
+    new ResizeObserver(() => {
+      if (!bubbleEl.classList.contains('hidden')) {
+        window.mocha.reportBubbleHeight(bubbleEl.offsetHeight);
+      }
+    }).observe(bubbleEl);
+  }
   renderEye({ on: init.screenAware !== false, pausedUntil: 0 });
   if (init.activity) renderActivity(init.activity);
   renderUnread(init.unreadCount || 0, false);
@@ -564,6 +592,105 @@ document.addEventListener('contextmenu', (e) => {
   promptEl.focus();
 })();
 
+function applyLayout(layout) {
+  if (!layout) return;
+  fullBodyOn = layout.fullBody !== false;
+  if (layout.scale) { currentScale = layout.scale;
+    const sl = $('size-slider'); if (sl) sl.value = Math.round(currentScale * 100); }
+  if (layout.stageHeight) {
+    document.documentElement.style.setProperty('--stage-h', layout.stageHeight + 'px');
+  }
+  $('stage').classList.toggle('full-body', fullBodyOn);
+  $('stage').classList.toggle('dance-full', isDance);
+  const legsEl = $('legs');
+  if (legsEl) legsEl.style.opacity =
+    (fullBodyOn && !currentState.startsWith('dance')) ? '1' : '0';
+}
+window.mocha.on('mocha:layout', applyLayout);
+/* v5.5 quick resize: corner drag, Ctrl+wheel, bubble slider.
+ * Aspect locked by main geometry; full body preserved; scale persisted. */
+(function initResize() {
+  const clamp = (v) => Math.min(1.6, Math.max(0.7, v));
+  let quipAt = 0;
+  const preview = (scale, final) => {
+    currentScale = clamp(scale);
+    window.mocha.resize(currentScale, !!final);
+    if (Date.now() - quipAt > 1200) {
+      quipAt = Date.now();
+      setStatus(currentScale >= 1.45 ? 'XL Mocha loading… 😭'
+        : currentScale <= 0.8 ? 'tiny Mocha, still that girl'
+        : 'sizing… ' + Math.round(currentScale * 100) + '%');
+    }
+  };
+  const slider = $('size-slider');
+  if (slider) {
+    slider.addEventListener('input', () => preview(slider.value / 100, false));
+    slider.addEventListener('change', () => preview(slider.value / 100, true));
+  }
+  const stage = $('stage');
+  if (stage) stage.addEventListener('wheel', (e) => {
+    if (!e.ctrlKey) return;
+    e.preventDefault();
+    preview(currentScale + (e.deltaY < 0 ? 0.05 : -0.05), true);
+  }, { passive: false });
+  const handle = $('resize-handle');
+  if (handle) handle.addEventListener('pointerdown', (e) => {
+    e.preventDefault(); e.stopPropagation();
+    handle.setPointerCapture(e.pointerId);
+    const startX = e.clientX; const startY = e.clientY; const startScale = currentScale;
+    const move = (ev) => preview(startScale + ((ev.clientX - startX) + (ev.clientY - startY)) / 420, false);
+    const up = (ev) => {
+      handle.removeEventListener('pointermove', move);
+      handle.removeEventListener('pointerup', up);
+      preview(currentScale, true);
+    };
+    handle.addEventListener('pointermove', move);
+    handle.addEventListener('pointerup', up);
+  });
+})();
+/* v5.5 mechanic update mode */
+window.mocha.on('mocha:update-state', (u) => {
+  const panel = $('update-panel'); const mech = $('mechanic');
+  if (!panel || !u) return;
+  const typing = document.activeElement === promptEl && promptEl.value.trim();
+  if (u.status === 'downloading') {
+    mech.hidden = false; panel.hidden = false;
+    $('update-actions').hidden = true;
+    $('update-label').textContent = '🔧 upgrading myself… v' + (u.version || '');
+    $('update-fill').style.width = (u.percent || 0) + '%';
+    if (!typing && !u.busy) setState('working', { force: true });
+  } else if (u.status === 'ready') {
+    mech.hidden = false; panel.hidden = false;
+    $('update-fill').style.width = '100%';
+    $('update-label').textContent = 'Update v' + (u.version || '') + ' ready — restart me?';
+    $('update-actions').hidden = !!(u.quiet || u.busy || typing);
+    if (u.quiet) { const b = $('stage-badge'); if (b) { b.hidden = false; b.textContent = '↑'; } }
+  } else if (u.status === 'up-to-date' || u.status === 'error') {
+    mech.hidden = true; panel.hidden = true;
+  }
+});
+const urBtn = $('update-restart'); const ulBtn = $('update-later');
+if (urBtn) urBtn.addEventListener('click', async () => {
+  const r = await window.mocha.updateRestart();
+  if (!r || !r.ok) setStatus('Not restarting mid-task — finish up first, then hit Restart.');
+});
+if (ulBtn) ulBtn.addEventListener('click', () => {
+  window.mocha.updateLater();
+  $('update-panel').hidden = true; $('mechanic').hidden = true;
+  setStatus('Okay, later. I install on quit, or tray → Restart to update.');
+});
+const dlCancelBtn = $('download-cancel');
+if (dlCancelBtn) {
+  dlCancelBtn.addEventListener('click', () => {
+    window.mocha.cancelVoiceSetup();
+    dlCancelBtn.hidden = true;
+    setStatus('Download cancelled — partial file kept, setup resumes where it left off.');
+  });
+  window.mocha.on('mocha:voice-local-progress', (p) => {
+    const active = p && p.phase !== 'done' && p.phase !== 'error';
+    dlCancelBtn.hidden = !active;
+  });
+}
 /* ---------- behavior engine hooks ---------- */
 const stageEl = $('stage');
 window.mocha.on('mocha:quip', (text) => {
