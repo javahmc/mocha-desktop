@@ -1,0 +1,614 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Mocha Ambient</title>
+<style>
+* { margin: 0; padding: 0; box-sizing: border-box; }
+html, body { width: 100%; height: 100%; overflow: hidden; background: #000; cursor: none; }
+body.show-cursor { cursor: default; }
+
+#stage { position: fixed; inset: 0; background: #000; }
+
+.layer {
+  position: absolute; inset: -3%;
+  opacity: 0;
+  transition: opacity 2.4s ease-in-out;
+  will-change: opacity, transform;
+}
+.layer.visible { opacity: 1; }
+.layer img, .layer video {
+  width: 100%; height: 100%;
+  object-fit: cover;
+  display: block;
+  /* slow breathing + ken burns; JS adds micro-drift on the layer itself */
+  animation: breathe 26s ease-in-out infinite alternate;
+}
+.layer.kb-left img, .layer.kb-left video { animation-name: kbLeft; animation-duration: 70s; }
+.layer.kb-right img, .layer.kb-right video { animation-name: kbRight; animation-duration: 70s; }
+.layer.kb-zoom img, .layer.kb-zoom video { animation-name: kbZoom; animation-duration: 80s; }
+
+@keyframes breathe {
+  from { transform: scale(1.015); }
+  to   { transform: scale(1.045); }
+}
+@keyframes kbLeft {
+  from { transform: scale(1.08) translateX(1.2%); }
+  to   { transform: scale(1.08) translateX(-1.2%); }
+}
+@keyframes kbRight {
+  from { transform: scale(1.08) translateX(-1.2%); }
+  to   { transform: scale(1.08) translateX(1.2%); }
+}
+@keyframes kbZoom {
+  from { transform: scale(1.02); }
+  to   { transform: scale(1.10); }
+}
+
+/* sparkle drift overlay */
+#stage::after {
+  content: "";
+  position: absolute; inset: 0;
+  pointer-events: none;
+  background-image:
+    radial-gradient(2px 2px at 12% 22%, rgba(255,214,235,.55), transparent 60%),
+    radial-gradient(1.6px 1.6px at 78% 16%, rgba(214,225,255,.5), transparent 60%),
+    radial-gradient(2.2px 2.2px at 64% 74%, rgba(255,214,235,.45), transparent 60%),
+    radial-gradient(1.5px 1.5px at 30% 82%, rgba(255,240,214,.5), transparent 60%),
+    radial-gradient(1.8px 1.8px at 88% 58%, rgba(230,214,255,.45), transparent 60%);
+  animation: sparkleDrift 46s ease-in-out infinite alternate;
+}
+@keyframes sparkleDrift {
+  from { transform: translateY(0); opacity: .55; }
+  to   { transform: translateY(-18px); opacity: 1; }
+}
+
+#rain {
+  position: absolute; inset: 0; pointer-events: none; opacity: 0;
+  transition: opacity 3s ease;
+  background-image: repeating-linear-gradient(
+    105deg, transparent 0 46px, rgba(190,215,255,.16) 46px 47px, transparent 47px 92px);
+  background-size: 220px 220px;
+  animation: rainFall 0.9s linear infinite;
+}
+#rain.on { opacity: 1; }
+@keyframes rainFall {
+  from { background-position: 0 -220px; }
+  to   { background-position: -60px 0; }
+}
+
+#warmth {
+  position: absolute; inset: 0; pointer-events: none;
+  background: radial-gradient(ellipse at center, rgba(255,150,80,.20), rgba(120,40,90,.28));
+  mix-blend-mode: overlay;
+  opacity: 0; transition: opacity 4s ease;
+}
+#dim {
+  position: absolute; inset: 0; pointer-events: none;
+  background: #05030d; opacity: 0; transition: opacity 4s ease;
+}
+#vignette {
+  position: absolute; inset: 0; pointer-events: none;
+  background: radial-gradient(ellipse at center, transparent 58%, rgba(0,0,0,.42) 100%);
+}
+
+#clock {
+  position: absolute; right: 3.2vw; bottom: 4.5vh;
+  font-family: "Segoe UI", system-ui, sans-serif;
+  font-size: clamp(28px, 3.4vw, 64px); font-weight: 200; letter-spacing: .04em;
+  color: rgba(255,240,248,.82);
+  text-shadow: 0 2px 22px rgba(0,0,0,.55);
+  pointer-events: none;
+}
+#sceneName {
+  position: absolute; left: 3.2vw; bottom: 4.5vh;
+  font-family: "Segoe UI", system-ui, sans-serif;
+  font-size: clamp(15px, 1.5vw, 26px); font-weight: 300; letter-spacing: .14em;
+  text-transform: uppercase;
+  color: rgba(255,240,248,.75);
+  text-shadow: 0 2px 18px rgba(0,0,0,.6);
+  opacity: 0; transition: opacity 1.6s ease;
+  pointer-events: none;
+}
+#sceneName.show { opacity: 1; }
+
+#hint {
+  position: absolute; left: 50%; bottom: 3.4vh; transform: translateX(-50%);
+  font-family: "Segoe UI", system-ui, sans-serif;
+  font-size: clamp(13px, 1.15vw, 20px); font-weight: 300; letter-spacing: .06em;
+  color: rgba(255,240,248,.85);
+  background: rgba(20,8,28,.38);
+  padding: .55em 1.2em; border-radius: 999px;
+  backdrop-filter: blur(8px);
+  opacity: 0; transition: opacity 1.2s ease;
+  pointer-events: none; white-space: nowrap;
+}
+#hint.show { opacity: 1; }
+
+#blackout {
+  position: absolute; inset: 0; background: #000;
+  opacity: 0; pointer-events: none;
+  transition: opacity 14s ease-in-out;
+}
+#blackout.on { opacity: 1; }
+
+#particles {
+  position: absolute; inset: 0; width: 100%; height: 100%;
+  pointer-events: none;
+}
+
+</style>
+</head>
+<body>
+  <div id="stage">
+    <div class="layer" id="layerA"></div>
+    <div class="layer" id="layerB"></div>
+    <canvas id="particles"></canvas>
+    <div id="rain"></div>
+    <div id="warmth"></div>
+    <div id="dim"></div>
+    <div id="vignette"></div>
+    <div id="clock" hidden></div>
+    <div id="sceneName"></div>
+    <div id="hint">← → scenes &nbsp;·&nbsp; R random &nbsp;·&nbsp; T sleep timer &nbsp;·&nbsp; C clock &nbsp;·&nbsp; A audio &nbsp;·&nbsp; P particles &nbsp;·&nbsp; Esc / click center to exit</div>
+    <div id="blackout"></div>
+  </div>
+  <script>
+'use strict';
+/*
+ * Mocha Ambient — fullscreen sleep/idle scenes.
+ * Runs inside Electron (window.mocha bridge) or any fullscreen browser
+ * (standalone ambient.html fallback: prefs in localStorage, Esc exits
+ * fullscreen). Scene art lives in assets/ambient/.
+ */
+
+const BASE = location.pathname.includes('/renderer/')
+  ? '../assets/ambient/'
+  : 'assets/ambient/';
+
+const SCENES = [
+  { id: 'cheeks',  name: 'Cheeks Squished',   file: 'ambient-cheeks.webp',  video: 'ambient-cheeks.mp4',  kb: '',        day: 2, night: 3 },
+  { id: 'bedroom', name: 'Cozy Bedroom Night', file: 'ambient-bedroom.webp', video: 'ambient-bedroom.mp4', kb: 'kb-zoom', day: 1, night: 4 },
+  { id: 'pool',    name: 'Pool Day',           file: 'ambient-pool.webp',    video: 'ambient-pool.mp4',    kb: 'kb-left', day: 4, night: 1 },
+  { id: 'drive',   name: 'Sunset Drive',       file: 'ambient-drive.webp',   video: 'ambient-drive.mp4',   kb: 'kb-right', day: 3, night: 2 },
+  { id: 'coffee',  name: 'Coffee Shop Morning', file: 'ambient-coffee.webp', video: 'ambient-coffee.mp4',  kb: 'kb-zoom', day: 4, night: 1 },
+  { id: 'gaming',  name: 'Neon Gaming Night',  file: 'ambient-gaming.webp',  video: 'ambient-gaming.mp4',  kb: 'kb-left', day: 2, night: 4 },
+  { id: 'rain',    name: 'Rainy Window',       file: 'ambient-rain.webp',    video: 'ambient-rain.mp4',    kb: 'kb-zoom', day: 2, night: 4 },
+  { id: 'rooftop', name: 'Rooftop City Night', file: 'ambient-rooftop.webp', video: 'ambient-rooftop.mp4', kb: 'kb-right', day: 1, night: 4 },
+  { id: 'beach',   name: 'Beach Sunset',       file: 'ambient-beach.webp',   video: 'ambient-beach.mp4',   kb: 'kb-left', day: 4, night: 2 },
+  { id: 'study',   name: 'Lofi Study Desk',    file: 'ambient-study.webp',   video: 'ambient-study.mp4',   kb: 'kb-zoom', day: 3, night: 3 },
+];
+
+const prefs = {
+  random: true,        // random scene switching
+  sleepTimerMin: 0,    // 0 = off, else 30/60/90
+  clock: false,        // minimal clock overlay
+  weather: true,       // hourly cached Orlando weather tint (no GPS); PC is plugged in
+  audio: false,        // ambient sound loops (synthesized, off by default)
+  volume: 0.5,
+  particles: true,     // sparkle/rain/steam particle overlay
+  parallax: true,      // mouse parallax
+  scene: 'cheeks',
+};
+
+const $ = (id) => document.getElementById(id);
+const layers = [$('layerA'), $('layerB')];
+let activeLayer = 0;
+let currentIdx = 0;
+let switchTimer = null;
+let sleepTimer = null;
+let blackedOut = false;
+let hintTimer = null;
+let nameTimer = null;
+
+function isNight(d = new Date()) {
+  const h = d.getHours();
+  return h >= 19 || h < 6;
+}
+
+function savePrefs() {
+  try { localStorage.setItem('mocha-ambient-prefs', JSON.stringify(prefs)); } catch (_) {}
+  if (window.mocha && window.mocha.ambientSave) window.mocha.ambientSave({ ...prefs });
+}
+
+function loadLocalPrefs() {
+  try {
+    const p = JSON.parse(localStorage.getItem('mocha-ambient-prefs') || 'null');
+    if (p) Object.assign(prefs, p);
+  } catch (_) {}
+}
+
+/* ---------- scene rendering ---------- */
+function sceneMedia(scene) {
+  // Prefer a looping video when one ships for the scene; the still is the
+  // poster and the fallback if the video is missing or fails to load.
+  const wrap = document.createElement('div');
+  wrap.style.cssText = 'width:100%;height:100%';
+  const img = document.createElement('img');
+  img.src = BASE + scene.file;
+  img.alt = scene.name;
+  wrap.appendChild(img);
+  if (scene.video) {
+    const vid = document.createElement('video');
+    vid.src = BASE + scene.video;
+    vid.poster = BASE + scene.file;
+    vid.autoplay = true; vid.loop = true; vid.muted = true;
+    vid.playsInline = true;
+    vid.style.cssText = 'position:absolute;inset:0;opacity:0;transition:opacity 1.8s ease';
+    vid.addEventListener('canplay', () => { vid.style.opacity = '1'; img.style.visibility = 'hidden'; });
+    vid.addEventListener('error', () => vid.remove());
+    wrap.style.position = 'relative';
+    wrap.appendChild(vid);
+    const p = vid.play();
+    if (p && p.catch) p.catch(() => {});
+  }
+  return wrap;
+}
+
+function showScene(idx, announce = true) {
+  currentIdx = ((idx % SCENES.length) + SCENES.length) % SCENES.length;
+  const scene = SCENES[currentIdx];
+  prefs.scene = scene.id;
+  const next = layers[1 - activeLayer];
+  const cur = layers[activeLayer];
+  next.className = 'layer' + (scene.kb ? ' ' + scene.kb : '');
+  next.innerHTML = '';
+  next.appendChild(sceneMedia(scene));
+  // force reflow so the crossfade transition runs
+  void next.offsetWidth;
+  next.classList.add('visible');
+  cur.classList.remove('visible');
+  activeLayer = 1 - activeLayer;
+  if (announce) {
+    const el = $('sceneName');
+    el.textContent = scene.name;
+    el.classList.add('show');
+    clearTimeout(nameTimer);
+    nameTimer = setTimeout(() => el.classList.remove('show'), 4200);
+  }
+  savePrefs();
+  if (prefs.audio) startAudio();
+}
+
+function pickWeighted() {
+  const night = isNight();
+  const pool = [];
+  SCENES.forEach((s, i) => {
+    if (i === currentIdx) return;
+    const w = night ? s.night : s.day;
+    for (let k = 0; k < w; k++) pool.push(i);
+  });
+  return pool[Math.floor(Math.random() * pool.length)];
+}
+
+function scheduleSwitch() {
+  clearTimeout(switchTimer);
+  if (!prefs.random) return;
+  const delay = (2 + Math.random() * 3) * 60 * 1000; // 2–5 min
+  switchTimer = setTimeout(() => {
+    if (!blackedOut) showScene(pickWeighted());
+    scheduleSwitch();
+  }, delay);
+}
+
+/* ---------- day / night ---------- */
+function applyDayNight() {
+  const now = new Date();
+  const h = now.getHours() + now.getMinutes() / 60;
+  let dim = 0, warm = 0;
+  if (h >= 22 || h < 5) { dim = 0.34; warm = 0.85; }        // deep night
+  else if (h >= 20 || h < 6) { dim = 0.20; warm = 0.6; }    // evening
+  else if (h >= 18 || h < 7) { dim = 0.08; warm = 0.35; }   // dusk / dawn
+  if (h >= 0 && h < 5) dim = 0.46;                            // after midnight: deeper
+  $('dim').style.opacity = String(dim);
+  $('warmth').style.opacity = String(warm);
+}
+
+/* ---------- clock ---------- */
+function tickClock() {
+  const el = $('clock');
+  el.hidden = !prefs.clock;
+  if (!prefs.clock) return;
+  const now = new Date();
+  let h = now.getHours();
+  const m = String(now.getMinutes()).padStart(2, '0');
+  const ampm = h >= 12 ? 'PM' : 'AM';
+  h = h % 12 || 12;
+  el.textContent = `${h}:${m} ${ampm}`;
+}
+
+/* ---------- weather (optional, hourly cached, no GPS) ---------- */
+async function applyWeather() {
+  const rain = $('rain');
+  if (!prefs.weather) { rain.classList.remove('on'); return; }
+  try {
+    let cached = null;
+    try { cached = JSON.parse(localStorage.getItem('mocha-ambient-weather') || 'null'); } catch (_) {}
+    if (!cached || Date.now() - cached.ts > 60 * 60 * 1000) {
+      // Orlando, FL — fixed city lookup, no location tracking.
+      const url = 'https://api.open-meteo.com/v1/forecast?latitude=28.5383&longitude=-81.3792&current=weather_code,precipitation';
+      const res = await fetch(url);
+      const data = await res.json();
+      cached = { ts: Date.now(), code: data.current.weather_code, precip: data.current.precipitation };
+      try { localStorage.setItem('mocha-ambient-weather', JSON.stringify(cached)); } catch (_) {}
+    }
+    const rainy = cached.precip > 0 || [51, 53, 55, 61, 63, 65, 80, 81, 82, 95, 96, 99].includes(cached.code);
+    rain.classList.toggle('on', rainy);
+  } catch (_) {
+    rain.classList.remove('on'); // offline: stay pretty, stay quiet
+  }
+}
+
+/* ---------- sleep timer ---------- */
+function armSleepTimer() {
+  clearTimeout(sleepTimer);
+  if (!prefs.sleepTimerMin) return;
+  sleepTimer = setTimeout(() => {
+    blackedOut = true;
+    $('blackout').classList.add('on');
+  }, prefs.sleepTimerMin * 60 * 1000);
+}
+
+function wake() {
+  if (!blackedOut) return false;
+  blackedOut = false;
+  $('blackout').classList.remove('on');
+  armSleepTimer();
+  return true;
+}
+
+function cycleSleepTimer() {
+  const options = [0, 30, 60, 90];
+  const i = options.indexOf(prefs.sleepTimerMin);
+  prefs.sleepTimerMin = options[(i + 1) % options.length];
+  armSleepTimer();
+  savePrefs();
+  flashHint(prefs.sleepTimerMin
+    ? `Sleep timer: fade to black in ${prefs.sleepTimerMin} min`
+    : 'Sleep timer off');
+}
+
+/* ---------- burn-in micro-drift ---------- */
+let parallaxTarget = { x: 0, y: 0 };
+let parallaxNow = { x: 0, y: 0 };
+function driftLoop(t) {
+  const x = Math.sin(t / 47000) * 5;
+  const y = Math.cos(t / 59000) * 4;
+  parallaxNow.x += (parallaxTarget.x - parallaxNow.x) * 0.03;
+  parallaxNow.y += (parallaxTarget.y - parallaxNow.y) * 0.03;
+  const px = prefs.parallax ? parallaxNow.x : 0;
+  const py = prefs.parallax ? parallaxNow.y : 0;
+  layers.forEach((l, i) => {
+    const depth = i === activeLayer ? 1 : 0.6;
+    l.style.transform = `translate(${(x + px * depth).toFixed(2)}px, ${(y + py * depth).toFixed(2)}px)`;
+  });
+  drawParticles(t);
+  seedParticles();
+  if (prefs.audio) startAudio();
+  requestAnimationFrame(driftLoop);
+}
+
+/* ---------- particles: sparkles, rain, steam, fireflies ---------- */
+const particleCanvas = () => $('particles');
+let particles = [];
+function seedParticles() {
+  const c = particleCanvas();
+  c.width = window.innerWidth; c.height = window.innerHeight;
+  particles = Array.from({ length: 90 }, () => ({
+    x: Math.random() * c.width,
+    y: Math.random() * c.height,
+    r: 0.8 + Math.random() * 2.2,
+    vx: (Math.random() - 0.5) * 0.16,
+    vy: -0.05 - Math.random() * 0.22,
+    phase: Math.random() * Math.PI * 2,
+  }));
+}
+window.addEventListener('resize', seedParticles);
+
+function particleMode() {
+  const id = SCENES[currentIdx].id;
+  if (id === 'rain' || $('rain').classList.contains('on')) return 'rain';
+  if (id === 'coffee' || id === 'study') return 'steam';
+  if (id === 'bedroom' || id === 'rooftop') return 'fireflies';
+  return 'sparkles';
+}
+
+function drawParticles(t) {
+  const c = particleCanvas();
+  if (!c) return;
+  const ctx = c.getContext('2d');
+  ctx.clearRect(0, 0, c.width, c.height);
+  if (!prefs.particles || blackedOut) return;
+  const mode = particleMode();
+  for (const p of particles) {
+    if (mode === 'rain') {
+      p.y += 9 + p.r * 3; p.x -= 2.2;
+      ctx.strokeStyle = 'rgba(190,215,255,0.35)';
+      ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.moveTo(p.x, p.y); ctx.lineTo(p.x + 3, p.y + 14); ctx.stroke();
+    } else {
+      p.x += p.vx + Math.sin(t / 2400 + p.phase) * 0.12;
+      p.y += p.vy * (mode === 'steam' ? 1.6 : 1);
+      const tw = 0.35 + 0.65 * Math.abs(Math.sin(t / 1600 + p.phase));
+      const color = mode === 'fireflies' ? '255,214,150' : mode === 'steam' ? '255,244,238' : '255,205,235';
+      ctx.fillStyle = `rgba(${color},${(mode === 'steam' ? 0.10 : 0.55) * tw})`;
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, mode === 'steam' ? p.r * 5 : p.r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    if (p.y < -20) { p.y = c.height + 10; p.x = Math.random() * c.width; }
+    if (p.y > c.height + 20) { p.y = -10; p.x = Math.random() * c.width; }
+    if (p.x < -20) p.x = c.width + 10;
+    if (p.x > c.width + 20) p.x = -10;
+  }
+}
+
+/* ---------- ambient audio (synthesized loops, off by default) ---------- */
+let audioCtx = null, audioNodes = null, cricketTimer = null;
+function audioMode() {
+  const id = SCENES[currentIdx].id;
+  if (id === 'rain' || $('rain').classList.contains('on')) return 'rain';
+  if (id === 'coffee' || id === 'study') return 'cafe';
+  if (id === 'pool' || id === 'beach') return 'waves';
+  return 'night';
+}
+function stopAudio() {
+  clearInterval(cricketTimer); cricketTimer = null;
+  if (audioNodes) { try { audioNodes.src.stop(); } catch (_) {} audioNodes = null; }
+}
+function startAudio() {
+  stopAudio();
+  if (!prefs.audio) return;
+  try {
+    audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)();
+    if (audioCtx.state === 'suspended') audioCtx.resume();
+    const len = audioCtx.sampleRate * 4;
+    const buf = audioCtx.createBuffer(1, len, audioCtx.sampleRate);
+    const data = buf.getChannelData(0);
+    let last = 0;
+    for (let i = 0; i < len; i++) { // pinkish noise
+      const white = Math.random() * 2 - 1;
+      last = (last + 0.02 * white) / 1.02;
+      data[i] = last * 3.2;
+    }
+    const src = audioCtx.createBufferSource();
+    src.buffer = buf; src.loop = true;
+    const filter = audioCtx.createBiquadFilter();
+    const gain = audioCtx.createGain();
+    const mode = audioMode();
+    if (mode === 'rain') { filter.type = 'bandpass'; filter.frequency.value = 1400; filter.Q.value = 0.4; }
+    else if (mode === 'cafe') { filter.type = 'bandpass'; filter.frequency.value = 520; filter.Q.value = 0.7; }
+    else if (mode === 'waves') { filter.type = 'lowpass'; filter.frequency.value = 640; }
+    else { filter.type = 'lowpass'; filter.frequency.value = 320; }
+    gain.gain.value = prefs.volume * 0.16;
+    if (mode === 'waves') { // slow swell
+      const lfo = audioCtx.createOscillator(); lfo.frequency.value = 0.09;
+      const lfoGain = audioCtx.createGain(); lfoGain.gain.value = prefs.volume * 0.07;
+      lfo.connect(lfoGain); lfoGain.connect(gain.gain); lfo.start();
+    }
+    src.connect(filter); filter.connect(gain); gain.connect(audioCtx.destination);
+    src.start();
+    audioNodes = { src, gain };
+    if (mode === 'night') { // crickets
+      cricketTimer = setInterval(() => {
+        if (!prefs.audio || !audioCtx) return;
+        const o = audioCtx.createOscillator(); o.frequency.value = 4200 + Math.random() * 600;
+        const g = audioCtx.createGain();
+        g.gain.setValueAtTime(0, audioCtx.currentTime);
+        g.gain.linearRampToValueAtTime(prefs.volume * 0.012, audioCtx.currentTime + 0.03);
+        g.gain.exponentialRampToValueAtTime(0.0001, audioCtx.currentTime + 0.22);
+        o.connect(g); g.connect(audioCtx.destination);
+        o.start(); o.stop(audioCtx.currentTime + 0.25);
+      }, 1400);
+    }
+  } catch (_) { /* audio unavailable: stay silent */ }
+}
+
+/* ---------- interaction ---------- */
+function flashHint(text) {
+  const el = $('hint');
+  if (text) el.textContent = text;
+  el.classList.add('show');
+  document.body.classList.add('show-cursor');
+  clearTimeout(hintTimer);
+  hintTimer = setTimeout(() => {
+    el.classList.remove('show');
+    document.body.classList.remove('show-cursor');
+    el.textContent = '← → scenes  ·  R random  ·  T sleep timer  ·  C clock  ·  A audio  ·  P particles  ·  Esc / click center to exit';
+  }, 3600);
+}
+
+function exitAmbient() {
+  if (window.mocha && window.mocha.ambientExit) {
+    window.mocha.ambientExit();
+  } else if (document.fullscreenElement) {
+    document.exitFullscreen();
+  }
+}
+
+document.addEventListener('keydown', (e) => {
+  if (wake()) { e.preventDefault(); return; }
+  switch (e.key) {
+    case 'Escape': exitAmbient(); break;
+    case 'ArrowRight': case ' ': showScene(currentIdx + 1); scheduleSwitch(); break;
+    case 'ArrowLeft': showScene(currentIdx - 1); scheduleSwitch(); break;
+    case 'r': case 'R':
+      prefs.random = !prefs.random; scheduleSwitch(); savePrefs();
+      flashHint(prefs.random ? 'Random scene switching on' : 'Random switching off — this scene stays');
+      break;
+    case 't': case 'T': cycleSleepTimer(); break;
+    case 'c': case 'C':
+      prefs.clock = !prefs.clock; tickClock(); savePrefs();
+      flashHint(prefs.clock ? 'Clock on' : 'Clock off');
+      break;
+    case 'a': case 'A':
+      prefs.audio = !prefs.audio; startAudio(); savePrefs();
+      flashHint(prefs.audio ? 'Ambient audio on (+ / − volume)' : 'Ambient audio off');
+      break;
+    case '+': case '=':
+      prefs.volume = Math.min(1, prefs.volume + 0.1); startAudio(); savePrefs();
+      flashHint(`Volume ${Math.round(prefs.volume * 100)}%`);
+      break;
+    case '-': case '_':
+      prefs.volume = Math.max(0, prefs.volume - 0.1); startAudio(); savePrefs();
+      flashHint(`Volume ${Math.round(prefs.volume * 100)}%`);
+      break;
+    case 'p': case 'P':
+      prefs.particles = !prefs.particles; savePrefs();
+      flashHint(prefs.particles ? 'Particles on' : 'Particles off');
+      break;
+    case 'w': case 'W':
+      prefs.weather = !prefs.weather; applyWeather(); savePrefs();
+      flashHint(prefs.weather ? 'Orlando weather on (hourly, no GPS)' : 'Weather off');
+      break;
+    default: flashHint();
+  }
+});
+
+document.addEventListener('click', (e) => {
+  if (wake()) return;
+  const x = e.clientX / window.innerWidth;
+  if (x < 0.15) { showScene(currentIdx - 1); scheduleSwitch(); }
+  else if (x > 0.85) { showScene(currentIdx + 1); scheduleSwitch(); }
+  else exitAmbient();
+});
+
+let lastMouseHint = 0;
+document.addEventListener('mousemove', (e) => {
+  parallaxTarget.x = ((e.clientX / window.innerWidth) - 0.5) * -22;
+  parallaxTarget.y = ((e.clientY / window.innerHeight) - 0.5) * -14;
+  if (wake()) return;
+  const now = Date.now();
+  if (now - lastMouseHint > 8000) { lastMouseHint = now; flashHint(); }
+});
+
+/* ---------- boot ---------- */
+async function boot() {
+  loadLocalPrefs();
+  if (window.mocha && window.mocha.ambientInit) {
+    try {
+      const fromApp = await window.mocha.ambientInit();
+      if (fromApp) Object.assign(prefs, fromApp);
+    } catch (_) {}
+  }
+  const startIdx = Math.max(0, SCENES.findIndex((s) => s.id === prefs.scene));
+  showScene(startIdx);
+  applyDayNight();
+  tickClock();
+  applyWeather();
+  scheduleSwitch();
+  armSleepTimer();
+  seedParticles();
+  if (prefs.audio) startAudio();
+  requestAnimationFrame(driftLoop);
+  flashHint();
+  setInterval(() => { applyDayNight(); tickClock(); }, 30000);
+  setInterval(applyWeather, 60 * 60 * 1000);
+}
+
+boot();
+
+</script>
+</body>
+</html>
