@@ -1,0 +1,13 @@
+node_modules/
+dist/
+*.zip
+*.exe
+# Binary art/video ships as a base64 assets pack (see scripts/fetch-assets.js);
+# decoded assets/ is generated, never committed directly.
+assets/
+# Local models, voice samples, personal config/state — never in the repo
+models/
+*.wav
+*.mp3
+*.m4a
+.env*
