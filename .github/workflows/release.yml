@@ -1,0 +1,35 @@
+name: Release Mocha Desktop
+# Real release path: push a tag like v5.2.0 (or run manually) and this
+# builds the Windows NSIS installer + portable on a Windows runner and
+# publishes a GitHub Release with latest.yml, which electron-updater in
+# the installed app polls (launch + every 6h + tray check).
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - run: npm ci || npm install
+      - name: Decode assets pack
+        run: node scripts/fetch-assets.js
+      - name: Build installer + portable
+        run: npx electron-builder --win nsis portable --publish never
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_type == 'tag' && github.ref_name || format('v{0}', '5.4.0') }}
+          name: Mocha Desktop ${{ github.ref_name }}
+          generate_release_notes: true
+          files: |
+            dist/*.exe
+            dist/latest.yml
+            dist/*.blockmap
