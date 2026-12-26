@@ -1,32 +1,105 @@
 'use strict';
 /* Assets (video/art) are binary and ship in the repo as a base64 pack
  * under assets-pack/ so the source snapshot stays text-only. This script
- * decodes + unzips them into assets/ before packaging. Idempotent. */
+ * decodes + unzips them into assets/ before packaging. Idempotent.
+ *
+ * Extraction is pure Node (zlib) — no PowerShell Expand-Archive (broke on
+ * the Windows CI runner: ExtractToDirectory overload error), no unzip
+ * binary, no dependencies. */
 const fs = require('fs');
 const path = require('path');
-const { execFileSync } = require('child_process');
+const zlib = require('zlib');
 
 const root = path.join(__dirname, '..');
 const packDir = path.join(root, 'assets-pack');
 const assetsDir = path.join(root, 'assets');
-if (['tray.png','mocha-still.webp','legs.webp','idle.webm','waking.webm','working.webm','making.webm','milestone.webm','dance.webm'].every((x) => fs.existsSync(path.join(assetsDir, x)))) {
+const required = ['tray.png', 'mocha-still.webp', 'legs.webp', 'idle.webm',
+  'waking.webm', 'working.webm', 'making.webm', 'milestone.webm', 'dance.webm'];
+
+if (required.every((x) => fs.existsSync(path.join(assetsDir, x)) &&
+    fs.statSync(path.join(assetsDir, x)).size > 0)) {
   console.log('[fetch-assets] assets/ already present, skipping');
   process.exit(0);
 }
+
 const parts = fs.readdirSync(packDir).filter((f) => f.includes('.b64')).sort();
 if (!parts.length) { console.error('[fetch-assets] no assets-pack/*.b64 found'); process.exit(1); }
-const b64 = parts.map((f) => fs.readFileSync(path.join(packDir, f), 'utf8')).join('').replace(/\s+/g, '');
-const zipPath = path.join(root, 'assets-pack.zip');
-fs.writeFileSync(zipPath, Buffer.from(b64, 'base64'));
-console.log('[fetch-assets] decoded', parts.length, 'parts ->', zipPath);
-if (process.platform === 'win32') {
-  execFileSync('powershell', ['-NoProfile', '-Command',
-    `Expand-Archive -Force -Path '${zipPath}' -DestinationPath '${root}'`], { stdio: 'inherit' });
-} else {
-  execFileSync('unzip', ['-o', '-q', zipPath, '-d', root], { stdio: 'inherit' });
+// Strip '#' marker lines (e.g. "#split" in a re-split part) before decoding.
+const b64 = parts.map((f) => fs.readFileSync(path.join(packDir, f), 'utf8'))
+  .join('\n').split('\n').filter((l) => !l.startsWith('#')).join('')
+  .replace(/\s+/g, '');
+const zip = Buffer.from(b64, 'base64');
+console.log('[fetch-assets] decoded', parts.length, 'parts ->', zip.length, 'bytes');
+
+/* ---- minimal ZIP reader: central directory + store/deflate ---- */
+const crcTable = (() => {
+  const t = new Int32Array(256);
+  for (let n = 0; n < 256; n++) {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    t[n] = c;
+  }
+  return t;
+})();
+function crc32(buf) {
+  let c = -1;
+  for (let i = 0; i < buf.length; i++) c = (c >>> 8) ^ crcTable[(c ^ buf[i]) & 0xff];
+  return (c ^ -1) >>> 0;
 }
-fs.unlinkSync(zipPath);
-const required = ['tray.png','mocha-still.webp','legs.webp','idle.webm','waking.webm','working.webm','making.webm','milestone.webm','dance.webm'];
-const missing = required.filter((x) => !fs.existsSync(path.join(assetsDir, x)) || fs.statSync(path.join(assetsDir, x)).size === 0);
-if (missing.length) { console.error('[fetch-assets] MISSING after decode:', missing.join(', ')); process.exit(1); }
+
+function extractZip(buf, destRoot) {
+  // Locate End Of Central Directory record (scan back over max comment).
+  let eocd = -1;
+  const minPos = Math.max(0, buf.length - 22 - 0xffff);
+  for (let i = buf.length - 22; i >= minPos; i--) {
+    if (buf.readUInt32LE(i) === 0x06054b50) { eocd = i; break; }
+  }
+  if (eocd < 0) throw new Error('not a zip file (no end-of-central-directory)');
+  const count = buf.readUInt16LE(eocd + 10);
+  let off = buf.readUInt32LE(eocd + 16);
+  let extracted = 0;
+  for (let n = 0; n < count; n++) {
+    if (buf.readUInt32LE(off) !== 0x02014b50) throw new Error('bad central directory at ' + off);
+    const method = buf.readUInt16LE(off + 10);
+    const crc = buf.readUInt32LE(off + 16);
+    const compSize = buf.readUInt32LE(off + 20);
+    const nameLen = buf.readUInt16LE(off + 28);
+    const extraLen = buf.readUInt16LE(off + 30);
+    const commentLen = buf.readUInt16LE(off + 32);
+    const localOff = buf.readUInt32LE(off + 42);
+    const name = buf.toString('utf8', off + 46, off + 46 + nameLen);
+    off += 46 + nameLen + extraLen + commentLen;
+
+    if (buf.readUInt32LE(localOff) !== 0x04034b50) throw new Error('bad local header for ' + name);
+    const lNameLen = buf.readUInt16LE(localOff + 26);
+    const lExtraLen = buf.readUInt16LE(localOff + 28);
+    const dataStart = localOff + 30 + lNameLen + lExtraLen;
+    const comp = buf.subarray(dataStart, dataStart + compSize);
+
+    const dest = path.resolve(destRoot, name);
+    if (!dest.startsWith(path.resolve(destRoot) + path.sep)) {
+      throw new Error('zip entry escapes destination: ' + name);
+    }
+    if (name.endsWith('/')) { fs.mkdirSync(dest, { recursive: true }); continue; }
+    let data;
+    if (method === 0) data = Buffer.from(comp);
+    else if (method === 8) data = zlib.inflateRawSync(comp);
+    else throw new Error('unsupported zip method ' + method + ' for ' + name);
+    if (crc32(data) !== crc) throw new Error('CRC mismatch for ' + name);
+    fs.mkdirSync(path.dirname(dest), { recursive: true });
+    fs.writeFileSync(dest, data);
+    extracted++;
+  }
+  return extracted;
+}
+
+const n = extractZip(zip, root);
+console.log('[fetch-assets] extracted', n, 'files');
+
+const missing = required.filter((x) => !fs.existsSync(path.join(assetsDir, x)) ||
+  fs.statSync(path.join(assetsDir, x)).size === 0);
+if (missing.length) {
+  console.error('[fetch-assets] MISSING after decode:', missing.join(', '));
+  process.exit(1);
+}
 console.log('[fetch-assets] assets/ ready, required files verified');
