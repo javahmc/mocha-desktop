@@ -109,6 +109,56 @@ function setStatus(text) {
   statusEl.textContent = text || '';
 }
 
+/* v5.5.2 ephemeral speech bubble: quips/speech pop near her, auto-dismiss
+ * (tray-configurable, default 8s, 0=sticky), fade out, click dismisses,
+ * queue max 2. Prompt/input bubble stays separate and persistent.
+ * DND suppresses (main also gates mocha:quip; this covers local quips). */
+let speechSeconds = 8;
+let speechDnd = false;
+const speechQueue = [];
+let speechTimer = null;
+let speechCurrent = null;
+function showSpeech(text, opts = {}) {
+  if (!text || speechDnd) return;
+  if (speechQueue.length >= 2) speechQueue.shift();
+  speechQueue.push({ text: String(text), reply: !!opts.reply });
+  if (!speechCurrent) nextSpeech();
+}
+function nextSpeech() {
+  const el = $('speech'); if (!el) return;
+  speechCurrent = speechQueue.shift() || null;
+  clearTimeout(speechTimer);
+  if (!speechCurrent) { el.classList.remove('show'); el.hidden = true; return; }
+  $('speech-text').textContent = speechCurrent.text;
+  $('speech-expand').hidden = !speechCurrent.reply;
+  el.hidden = false;
+  requestAnimationFrame(() => el.classList.add('show'));
+  if (speechSeconds > 0) {
+    speechTimer = setTimeout(dismissSpeech, speechSeconds * 1000);
+  }
+}
+function dismissSpeech() {
+  const el = $('speech'); if (!el || !speechCurrent) return;
+  clearTimeout(speechTimer);
+  el.classList.add('fading'); el.classList.remove('show');
+  setTimeout(() => { el.classList.remove('fading'); speechCurrent = null; nextSpeech(); }, 360);
+}
+document.addEventListener('DOMContentLoaded', () => {
+  const el = $('speech');
+  if (el) el.addEventListener('click', (e) => {
+    if (e.target.id === 'speech-expand') {
+      bubbleEl.classList.remove('hidden');
+      if (window.mocha.markRead) window.mocha.markRead();
+      taskCenter.hidden = false;
+    }
+    dismissSpeech();
+  });
+});
+if (window.mocha && window.mocha.on) {
+  window.mocha.on('mocha:speech-duration', (sec) => { speechSeconds = Number(sec) || 0; });
+  window.mocha.on('mocha:privacy', (p) => { if (p) speechDnd = !!p.dnd; if (speechDnd) { speechQueue.length = 0; dismissSpeech(); } });
+}
+
 /* v5: Piper local voice when ready, speechSynthesis otherwise. */
 function speakMocha(event, text, opts) {
   if (window.mochaVoiceLocal
@@ -132,6 +182,7 @@ function speakMocha(event, text, opts) {
  * after they end she returns to whatever she was doing before. */
 let animGen = 0;
 let musicDancing = false;
+let forcedDance = false; // v5.5.2 tray/Ctrl+Shift+D manual dance
 let danceTier = 'mid';
 function danceState() { return 'dance-' + danceTier; }
 let overrideUntil = 0;
@@ -140,7 +191,7 @@ const RESUME_DELAY_MS = 3500;
 
 function underlyingState() {
   if (pendingCount > 0) return 'working';
-  if (musicDancing) return danceState();
+  if (musicDancing || forcedDance) return danceState();
   const map = typeof ACTIVITY_ANIM !== 'undefined' ? ACTIVITY_ANIM : null;
   const base = map && map[activityStatus] && map[activityStatus] !== 'milestone'
     ? map[activityStatus] : 'idle';
@@ -290,6 +341,7 @@ window.mocha.on('mocha:reply', ({ text, pendingCount: count, seenNow }) => {
   clearTimeout(pendingTimer);
   setStatus('');
   setMessage(text);
+  showSpeech(text.length > 140 ? text.slice(0, 140) + '…' : text, { reply: true });
   if (seenNow !== false) bubbleEl.classList.remove('hidden');
   burst('milestone', 3200);
   if (window.MochaVoice) speakMocha('reply');
@@ -300,14 +352,28 @@ window.mocha.on('mocha:reply', ({ text, pendingCount: count, seenNow }) => {
 
 window.mocha.on('mocha:animate', ({ state, manual }) => {
   if (manual) manualUntil = Date.now() + 15000;
-  if (state === 'milestone' || state === 'waking') burst(state, 3200);
+  if (state === 'dancing') { // tray Dance test: tier clip + confetti
+    playState(danceState(), { force: true });
+    scheduleResume(8000);
+  } else if (state === 'milestone' || state === 'waking') burst(state, 3200);
   else {
     playState(state, { force: true });
     scheduleResume(RESUME_DELAY_MS); // sit/perch/wander interrupt, then resume
   }
 });
 
+window.mocha.on('mocha:force-dance', () => {
+  forcedDance = !forcedDance;
+  if (forcedDance) { playState(danceState(), { force: true }); showSpeech('Dance break ♪'); }
+  else playState(underlyingState(), { force: true });
+});
+setInterval(() => { // forced dance yields to typing/prompt
+  if (forcedDance && (pendingCount > 0 || promptEl.value.trim())) {
+    forcedDance = false; playState(underlyingState(), { force: true });
+  }
+}, 1000);
 window.mocha.on('mocha:perf-mode', ({ active }) => {
+  if (active) forcedDance = false;
   // v5.4 gaming/DND: freeze clips near-zero GPU; resume cleanly after.
   document.body.classList.toggle('perf-mode', !!active);
   videos.forEach((v) => { if (active) v.pause(); });
@@ -420,7 +486,7 @@ function dragEnd() {
     stage.classList.add('landing');
     setTimeout(() => stage.classList.remove('landing'), 550);
     if (pendingCount === 0 && document.activeElement !== promptEl) {
-      setMessage(DRAG_QUIPS[dragQuipIndex % DRAG_QUIPS.length]);
+      showSpeech(DRAG_QUIPS[dragQuipIndex % DRAG_QUIPS.length]);
       dragQuipIndex += 1;
     }
     scheduleResume(RESUME_DELAY_MS); // back to working/idle/music after play
@@ -467,7 +533,7 @@ function makeDraggable(el, { onClick } = {}) {
 
 makeDraggable($('stage'), {
   onClick: () => {
-    setMessage(QUIPS[quipIndex % QUIPS.length]);
+    showSpeech(QUIPS[quipIndex % QUIPS.length]);
     quipIndex += 1;
     if (pendingCount === 0 && Date.now() > manualUntil) burst('milestone', 2400);
   },
@@ -521,7 +587,7 @@ document.addEventListener('contextmenu', (e) => {
   }
   if (window.MochaImageGen) {
     window.MochaImageGen.init({
-      say: (text) => setMessage(text),
+      say: (text) => showSpeech(text),
       setStatus,
       request: (req) => window.mocha.imageGenRequest(req),
       detect: () => window.mocha.imageGenDetect(),
@@ -531,7 +597,7 @@ document.addEventListener('contextmenu', (e) => {
   }
   if (window.MochaGameCommentary) {
     window.MochaGameCommentary.init({
-      say: (text) => setMessage(text),
+      say: (text) => showSpeech(text),
       isBusy: () => document.activeElement === promptEl
         || !!promptEl.value.trim() || pendingCount > 0,
       onEvent: (cb) => window.mocha.on('mocha:game-commentary', cb),
@@ -566,6 +632,8 @@ document.addEventListener('contextmenu', (e) => {
   renderEye({ on: init.screenAware !== false, pausedUntil: 0 });
   if (init.activity) renderActivity(init.activity);
   renderUnread(init.unreadCount || 0, false);
+  if (typeof init.speechBubbleSeconds === 'number') speechSeconds = init.speechBubbleSeconds;
+  if (init.privacy) speechDnd = !!init.privacy.dnd;
 
   refreshSleepy();
   setInterval(refreshSleepy, 60000);
@@ -601,7 +669,7 @@ function applyLayout(layout) {
     document.documentElement.style.setProperty('--stage-h', layout.stageHeight + 'px');
   }
   $('stage').classList.toggle('full-body', fullBodyOn);
-  $('stage').classList.toggle('dance-full', isDance);
+  $('stage').classList.toggle('dance-full', currentState.startsWith('dance'));
   const legsEl = $('legs');
   if (legsEl) legsEl.style.opacity =
     (fullBodyOn && !currentState.startsWith('dance')) ? '1' : '0';
@@ -694,9 +762,8 @@ if (dlCancelBtn) {
 /* ---------- behavior engine hooks ---------- */
 const stageEl = $('stage');
 window.mocha.on('mocha:quip', (text) => {
-  // Never steal the bubble while Coffee is typing or a reply is pending.
-  if (document.activeElement === promptEl || promptEl.value.trim() || pendingCount > 0) return;
-  setMessage(text);
+  // Ephemeral speech bubble: never steals the prompt bubble or typing.
+  showSpeech(text);
   if (window.MochaVoice) speakMocha('idle', text);
 });
 window.mocha.on('mocha:behavior', ({ flip, walking }) => {
@@ -908,9 +975,10 @@ micBtn.addEventListener('click', (e) => {
 
 /* ---------- v4 modules: music dancing, gremlin, voice, weather ---------- */
 function musicBusy() {
+  // v5.5.2: mere prompt focus is NOT busy (boot auto-focus blocked dance
+  // forever). Only actual typed text / pending / drag / walking pauses her.
   return pendingCount > 0
     || dragPhys.active
-    || document.activeElement === promptEl
     || !!promptEl.value.trim()
     || stageEl.classList.contains('walking')
     || Date.now() < manualUntil;
@@ -923,7 +991,7 @@ function initMusic(music) {
     videos,
     panelEl: $('music-panel'),
     isBusy: musicBusy,
-    say: (text) => { if (!musicBusy()) setMessage(text); },
+    say: (text) => { if (!musicBusy()) showSpeech(text); },
     onDanceStart: () => { musicDancing = true; if (pendingCount === 0) playState(danceState()); },
     onDanceTier: (tier) => {
       danceTier = tier;
@@ -939,6 +1007,11 @@ function initMusic(music) {
     },
     onStateChange: (st) => window.mocha.musicReport({
       running: st.running, mode: st.mode, dancing: st.dancing, bpm: st.bpm,
+      debug: { energy: st.energy, bass: st.bass, classification: st.classification,
+        musicScore: st.musicScore, tonal: st.tonal, bpmConfidence: st.bpmConfidence,
+        danceTier: st.danceTier, clipDancing: st.clipDancing, sensitivity: st.sensitivity,
+        audioContextState: st.audioContextState, error: st.error,
+        lastTrigger: st.lastTrigger, busy: musicBusy() },
     }),
     onConfigChange: (patch) => window.mocha.musicSave(patch),
     sensitivity: music.sensitivity,
@@ -956,10 +1029,10 @@ function initMusic(music) {
   });
 }
 
-window.mocha.on('mocha:music', ({ action, value }) => {
+window.mocha.on('mocha:music', ({ action, value, persist }) => {
   if (!window.MochaMusic) return;
-  if (action === 'start') window.MochaMusic.start(value);
-  else if (action === 'stop') window.MochaMusic.stop();
+  if (action === 'start') window.MochaMusic.start(value, { persist: persist !== false });
+  else if (action === 'stop') window.MochaMusic.stop({ persist: persist !== false });
   else if (action === 'sensitivity') window.MochaMusic.setSensitivity(value);
   else if (action === 'panel') window.MochaMusic.togglePanel();
 });
@@ -968,7 +1041,7 @@ function initGremlinModule(gremlin) {
   if (!window.MochaGremlin || gremlin.enabled === false) return;
   window.MochaGremlin.init({
     petEl: stageEl,
-    say: (text) => setMessage(text),
+    say: (text) => showSpeech(text),
     confetti: () => burst('milestone', 2600),
     moveWindowTo: (x, y, o) => window.mocha.gremlinMoveTo(x, y, o && o.durationMs),
     returnHome: () => window.mocha.gremlinReturnHome(),

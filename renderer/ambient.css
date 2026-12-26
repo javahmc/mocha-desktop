@@ -132,3 +132,10 @@ body.show-cursor { cursor: default; }
 }
 
 #rain { display: none; } /* v4: superseded by weather-window canvas droplets */
+/* v5.5.2 Dance Party: full body contain with margin on stage backdrop */
+.layer.dance-party { inset: 0; background:
+  radial-gradient(ellipse at 50% 35%, #831843 0%, #500724 45%, #1a0510 100%); }
+.layer.dance-party video, .layer.dance-party img {
+  object-fit: contain; padding: 4vh 0; animation: none;
+  filter: drop-shadow(0 0 60px rgba(244,114,182,.45));
+}

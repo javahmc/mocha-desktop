@@ -115,7 +115,7 @@ function resetWindowSizePosition() {
   send('mocha:size', 'M');
   refreshTrayMenu();
 }
-const ANIM_STATES = ['idle', 'working', 'making', 'milestone', 'waking'];
+const ANIM_STATES = ['idle', 'working', 'making', 'milestone', 'waking', 'dancing', 'sleepy', 'drag'];
 const REPLY_TIMEOUT_MS = 10 * 60 * 1000;
 const BRIDGE_POLL_MS = 5000;
 const ACTIVITY_POLL_MS = 10000; // v2 live activity status cadence
@@ -233,6 +233,8 @@ const DEFAULT_CONFIG = {
   dndAutoFullscreen: true,
   dndAutoInterview: true,
   dndKeywords: null,             // null = lifecycle defaults
+  speechBubbleSeconds: 8,
+  autoRestartUpdate: true,       // v5.5.2 restart herself to update when idle 5+ min        // v5.5.2 ephemeral speech bubble: 5|8|15|60|300|0=sticky
 };
 
 let win = null;          // floating pet window
@@ -1283,12 +1285,13 @@ function buildMenu() {
     {
       label: 'Animation',
       submenu: ANIM_STATES.map((s) => ({
-        label: s[0].toUpperCase() + s.slice(1),
+        label: { dancing: 'Dance ♪ (test)', sleepy: 'Sleepy', drag: 'Drag (test)' }[s] || (s[0].toUpperCase() + s.slice(1)),
         click: () => send('mocha:animate', { state: s, manual: true }),
       })),
     },
+    { label: 'Dance now ♪ (Ctrl+Shift+D)', click: () => { showPet(); sendRaw('mocha:force-dance'); } },
     {
-      label: 'Dance to music ♪',
+      label: 'Dance to music ♪ (auto-detect)',
       submenu: [
         {
           label: musicState.running ? 'Dancing: ON (click to stop)' : 'Dance to music',
@@ -1314,7 +1317,7 @@ function buildMenu() {
             click: () => {
               config.musicSource = key;
               saveConfig();
-              if (musicState.running) send('mocha:music', { action: 'start', value: key });
+              if (musicState.running) send('mocha:music', { action: 'start', value: key, persist: false });
               refreshTrayMenu();
             },
           })),
@@ -1507,6 +1510,13 @@ function buildMenu() {
       },
     },
     {
+      label: 'Auto-restart to update when idle',
+      type: 'checkbox',
+      checked: config.autoRestartUpdate !== false,
+      click: () => { config.autoRestartUpdate = config.autoRestartUpdate === false;
+        saveConfig(); refreshTrayMenu(); },
+    },
+    {
       label: 'Install updates on quit',
       type: 'checkbox',
       checked: config.autoInstallOnQuit !== false,
@@ -1526,6 +1536,14 @@ function buildMenu() {
       label: dndActive ? `🌙 Do Not Disturb ON (${dndReason}) — tap to end` : '🌙 Do Not Disturb',
       accelerator: 'Ctrl+Shift+Q',
       click: () => setPrivacyToggle('dndEnabled', !config.dndEnabled),
+    },
+    {
+      label: '💬 Speech bubble duration',
+      submenu: [[5,'5 seconds'],[8,'8 seconds (default)'],[15,'15 seconds'],[60,'1 minute'],[300,'5 minutes'],[0,'Sticky (click to dismiss)']].map(([sec,label]) => ({
+        label, type: 'radio', checked: (config.speechBubbleSeconds ?? 8) === sec,
+        click: () => { config.speechBubbleSeconds = sec; saveConfig(); refreshTrayMenu();
+          sendRaw('mocha:speech-duration', sec); },
+      })),
     },
     {
       label: perfActive ? '🎮 Gaming performance mode: ACTIVE' : 'Gaming performance mode (fullscreen)',
@@ -2380,6 +2398,11 @@ function privacySnapshot() {
         detail: 'Checks foreground window size/title locally (perch, fullscreen + interview detection). Titles never stored or sent.',
         toggleKey: 'gremlinWindowPerch' },
     ],
+    musicDebug: { running: !!musicState.running, mode: musicState.mode,
+      dancing: !!musicState.dancing, bpm: musicState.bpm,
+      sensitivity: config.musicSensitivity ?? 0.6,
+      source: config.musicSource || 'system',
+      perfActive, dndActive, ...(musicState.debug || {}) },
     routing: [
       { what: 'Typed prompts', where: config.brainMode === 'local'
         ? 'Local Ollama brain (this PC)' : 'Cloud Mocha via bridge space' },
@@ -2426,7 +2449,7 @@ function setPrivacyToggle(key, value) {
   if (key === 'privacyMasterPause') {
     scheduleScreenAware();
     if (config.privacyMasterPause) {
-      sendRaw('mocha:music', { action: 'stop' });
+      sendRaw('mocha:music', { action: 'stop', persist: false });
       gameCommentary.stop();
       sendRaw('mocha:face-toggle', { enabled: false });
       sendRaw('mocha:voice-local-config', { wakeEnabled: false });
@@ -2446,7 +2469,7 @@ function setPrivacyToggle(key, value) {
       ambientWin.webContents.send('mocha:face-toggle');
     }
   }
-  if (key === 'musicEnabled' && !value) sendRaw('mocha:music', { action: 'stop' });
+  if (key === 'musicEnabled' && !value) sendRaw('mocha:music', { action: 'stop', persist: false });
   if (key === 'gameCommentaryEnabled') {
     gameCommentary.refresh();
     if (value && !sensorsPaused()) { gameCommentary.start(); startForegroundPolling(); }
@@ -2483,7 +2506,7 @@ function enterPerfMode() {
   if (perfActive) return;
   perfActive = true;
   perfMusicWasRunning = !!musicState.running;
-  if (musicState.running) sendRaw('mocha:music', { action: 'stop' });
+  if (musicState.running) sendRaw('mocha:music', { action: 'stop', persist: false });
   cancelMovement();
   sendRaw('mocha:perf-mode', { active: true }); // renderer pauses clips
   if (superIdleAmbient) exitSuperIdleAmbient('perf-mode');
@@ -2494,7 +2517,7 @@ function exitPerfMode() {
   perfActive = false;
   sendRaw('mocha:perf-mode', { active: false });
   if (perfMusicWasRunning && config.musicEnabled !== false && !sensorsPaused()) {
-    sendRaw('mocha:music', { action: 'start', value: config.musicSource || 'system' });
+    sendRaw('mocha:music', { action: 'start', value: config.musicSource || 'system', persist: false });
   }
   perfMusicWasRunning = false;
   scheduleWander();
@@ -2503,6 +2526,7 @@ function exitPerfMode() {
 function setDnd(active, reason) {
   if (active === dndActive) { if (active) dndReason = reason; return; }
   dndActive = active;
+  sendRaw('mocha:privacy', { dnd: dndActive, perf: perfActive });
   dndReason = active ? reason : '';
   if (active) {
     cancelMovement();
@@ -2656,7 +2680,7 @@ function quitApp() {
  * only — never recorded, stored, or transmitted. No loopback -> video-only
  * on purpose, renderer detects no-audio-track and offers mic/manual.
  */
-let musicState = { running: false, mode: 'off', dancing: false, bpm: null };
+let musicState = { running: false, mode: 'off', dancing: false, bpm: null, debug: null };
 
 function installMusicCapture() {
   session.defaultSession.setDisplayMediaRequestHandler(async (_request, callback) => {
@@ -3196,6 +3220,7 @@ ipcMain.handle('mocha:init', () => ({
   },
   unreadCount: state.unreadCount || 0,
   privacy: { masterPause: sensorsPaused(), dnd: dndActive, perf: perfActive },
+  speechBubbleSeconds: [5,8,15,60,300,0].includes(config.speechBubbleSeconds) ? config.speechBubbleSeconds : 8,
 }));
 
 ipcMain.on('mocha:bubble-height', (_e, h) => {
@@ -3260,6 +3285,7 @@ ipcMain.on('mocha:music-state-report', (_e, report) => {
     mode: String(report.mode || 'off'),
     dancing: !!report.dancing,
     bpm: typeof report.bpm === 'number' ? report.bpm : null,
+    debug: (report.debug && typeof report.debug === 'object') ? report.debug : musicState.debug,
   };
   const changed = next.running !== musicState.running
     || next.mode !== musicState.mode
@@ -3365,6 +3391,18 @@ if (!gotLock) {
       }
       state.lastVersion = curVersion; saveState();
     } catch (_) {}
+    // v5.5.2 auto-restart: update ready + AFK 5+ min + not busy/gaming/DND
+    // -> mechanic quip, brief pause, restart herself. Never force while busy.
+    setInterval(() => {
+      try {
+        if (config.autoRestartUpdate === false) return;
+        if (updater.getState().status !== 'ready') return;
+        if (pending.size > 0 || behavior.typing || perfActive || dndActive) return;
+        if (powerMonitor.getSystemIdleTime() < 300) return;
+        send('mocha:quip', 'You\'ve been away, so I\'m upgrading myself 🔧 back in a sec…');
+        setTimeout(() => { saveState(); saveConfig(); updater.restartToUpdate(); }, 4000);
+      } catch (_) {}
+    }, 60000);
     updater.init({
       app,
       getConfig: () => config,
@@ -3405,7 +3443,7 @@ if (!gotLock) {
     globalShortcut.register('CommandOrControl+Shift+N', toggleClickThrough);
     globalShortcut.register('CommandOrControl+Shift+E', () => toggleScreenAware());
     globalShortcut.register('CommandOrControl+Shift+A', toggleAmbient);
-    globalShortcut.register('CommandOrControl+Shift+D', toggleMusicDance);
+    globalShortcut.register('CommandOrControl+Shift+D', () => { showPet(); sendRaw('mocha:force-dance'); });
     globalShortcut.register('CommandOrControl+Shift+T', () => { showPet(); gremlinCommand('cursor-toy'); });
     globalShortcut.register('CommandOrControl+Shift+I', cycleIdleMood);
     globalShortcut.register('CommandOrControl+Shift+Q',

@@ -114,7 +114,7 @@ function showScene(idx, announce = true) {
   prefs.scene = scene.id;
   const next = layers[1 - activeLayer];
   const cur = layers[activeLayer];
-  next.className = 'layer' + (scene.kb ? ' ' + scene.kb : '');
+  next.className = 'layer' + (scene.kb ? ' ' + scene.kb : '') + (scene.id === 'dance' ? ' dance-party' : '');
   next.innerHTML = '';
   next.appendChild(sceneMedia(scene));
   // force reflow so the crossfade transition runs

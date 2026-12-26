@@ -57,6 +57,24 @@ function render() {
   }
   wrap.append(card);
 
+  const md = $('music-debug'); md.textContent = '';
+  const m = snap.musicDebug || {};
+  const pct = (v) => Math.round((Number(v) || 0) * 100) + '%';
+  const meter = el('div', 'meter');
+  const fill = el('div', 'meter-fill');
+  fill.style.width = pct(m.energy); meter.append(fill); md.append(meter);
+  kv(md, 'Capture', m.running ? `running (${m.mode || m.source})` : 'off');
+  kv(md, 'Level / bass', pct(m.energy) + ' / ' + pct(m.bass));
+  kv(md, 'BPM', m.bpm ? Math.round(m.bpm) + ' (' + (m.danceTier || 'mid') + ' tier)' : '—');
+  kv(md, 'BPM confidence', pct(m.bpmConfidence));
+  kv(md, 'Classifier', `${m.classification || '—'} · score ${pct(m.musicScore)} · tonal ${pct(m.tonal)}`);
+  kv(md, 'Dancing', m.dancing ? 'YES ♪' : 'no' + (m.busy ? ' (busy gate)' : ''));
+  kv(md, 'Sensitivity', String(m.sensitivity ?? '—'));
+  kv(md, 'Audio context', m.audioContextState || '—');
+  kv(md, 'Suppression', [m.perfActive && 'gaming perf', m.dndActive && 'DND'].filter(Boolean).join(', ') || 'none');
+  kv(md, 'Last trigger reason', m.lastTrigger || '—');
+  if (m.error) kv(md, 'Error', String(m.error.message || m.error));
+
   const routing = $('routing'); routing.textContent = '';
   for (const r of snap.routing) kv(routing, r.what, r.where);
 
@@ -121,4 +139,4 @@ async function refresh() { snap = await window.mocha.privacyStatus(); render(); 
 $('master-toggle').addEventListener('click', () => setToggle('privacyMasterPause', !(snap && snap.masterPause)));
 $('refresh').addEventListener('click', refresh);
 refresh();
-setInterval(refresh, 5000);
+setInterval(refresh, 1000);

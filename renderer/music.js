@@ -182,6 +182,7 @@
     danceLevel: 0,            // 0..1 eased amplitude envelope
     danceSince: 0,
     danceTier: 'mid',
+    lastTrigger: 'not started',
     tierCandidate: null,
     tierCandidateSince: 0,
     notDancingSince: 0,
@@ -670,6 +671,7 @@
       maybeQuip(t);
       if (t - S.lastEnergyEmitAt >= 100) {
         S.lastEnergyEmitAt = t;
+        if (t - (S.lastDebugEmitAt || 0) >= 500) { S.lastDebugEmitAt = t; emitState(); }
         // detail: { energy, bass, mid, treble, bpm, dancing, source }
         emit('energy', {
           energy: S.energy, bass: S.bass, mid: S.mid, treble: S.treble,
@@ -964,7 +966,13 @@
       S.classification = S.running ? 'music' : 'quiet';
       S.musicConfirmed = S.running;
     }
-    const desired = S.running && S.musicConfirmed && !isBusy();
+    const busy = isBusy();
+    const desired = S.running && S.musicConfirmed && !busy;
+    S.lastTrigger = !S.running ? 'capture off'
+      : S.classification === 'quiet' ? 'quiet — no audio level heard (check loopback/output device)'
+      : !S.musicConfirmed ? `hearing sound, classifier ${S.classification} score ${S.musicScore.toFixed(2)} (need ${scoreThreshold().toFixed(2)}), conf ${S.bpmConfidence.toFixed(2)}, tonal ${S.tonal.toFixed(2)}`
+      : busy ? 'music confirmed but busy (typing/pending/drag/walking/manual)'
+      : 'music confirmed — dancing ♪';
     if (desired && !S.dancing) {
       S.dancing = true;
       S.danceSince = t;
@@ -1292,6 +1300,7 @@
       dropCount: S.dropCount,
       lastBeatAt: S.lastBeatAt,
       audioContextState: S.ctx ? S.ctx.state : null,
+      lastTrigger: S.lastTrigger,
       error: S.error,
       startedAt: S.startedAt || null,
     };

@@ -26,3 +26,5 @@ button.danger { border-color:#a33; }
 .kv .v { color:#ffd3e8; text-align:right; }
 input[type="time"], input[type="text"] { background:#1a0f1e; color:#f7e8f3; border:1px solid #6b407e; border-radius:8px; padding:6px 8px; }
 label.check { display:flex; gap:8px; align-items:center; padding:5px 0; font-size:14px; cursor:pointer; }
+.meter{height:14px;background:#f3e8ff;border-radius:999px;overflow:hidden;margin:6px 0 10px}
+.meter-fill{height:100%;background:linear-gradient(90deg,#f472b6,#9333ea);transition:width .3s ease}
