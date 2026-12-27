@@ -8,7 +8,7 @@
  *            (helpers/xtts-worker.py), JSON-lines over stdin/stdout.
  *            CUDA on Coffee's RTX 3080 when available, CPU fallback.
  *   Setup    Explicit only (tray / Voice Lab button). helpers/setup-xtts.ps1
- *            builds %APPDATA%\MochaDesktop\models\xtts\ (embeddable Python
+ *            builds %APPDATA%\MochaDesktop\models\xtts\ (full NuGet Python with headers
  *            3.11 + PyTorch CUDA + TTS) with progress lines parsed here and
  *            forwarded to the bubble + Voice Lab window. The XTTS model
  *            itself (~1.8GB) downloads on first worker start.

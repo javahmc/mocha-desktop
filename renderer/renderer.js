@@ -297,13 +297,31 @@ async function sendPrompt() {
     promptEl.value = '';
     return; // handled locally on the GPU; never sent to the bridge
   }
-  if (text && !attachment && window.mochaBrainLocal
-      && mochaBrainLocal.getState().mode === 'local') {
-    promptEl.value = '';
-    playState('working');
-    const res = await mochaBrainLocal.ask(text); // streams, labeled local
-    playState(res && res.ok ? 'milestone' : 'idle');
-    return;
+  if (text && !attachment && window.mochaBrainLocal) {
+    // Hybrid routing + local:/cloud: prefix override (main classifies).
+    let route = null;
+    try { route = await window.mocha.brainRoute({ text }); } catch (_) {}
+    if (route && route.route === 'local'
+        && mochaBrainLocal.getState().mode === 'hybrid'
+        && !mochaBrainLocal.getState().ready) {
+      route = { route: 'cloud', text: route.text }; // hybrid fallback
+    }
+    if (route && route.route === 'local') {
+      promptEl.value = '';
+      playState('working');
+      const res = await mochaBrainLocal.ask(route.text); // streams, labeled local
+      playState(res && res.ok ? 'milestone' : 'idle');
+      return;
+    }
+    if (route && (route.text !== text || mochaBrainLocal.getState().mode === 'hybrid')) {
+      // cloud: prefix stripped before bridge
+      promptEl.value = '';
+      pendingCount += 1;
+      playState('working');
+      setMessage('On it', { thinking: true });
+      await window.mocha.sendPrompt({ text: route.text, image: null });
+      return;
+    }
   }
   const image = attachment;
   promptEl.value = '';

@@ -36,6 +36,7 @@ contextBridge.exposeInMainWorld('mocha', {
   voiceLabOpen: () => ipcRenderer.invoke('mocha:voice-lab-open'),
   brainStatus: () => ipcRenderer.invoke('mocha:brain-status'),
   brainChat: (payload) => ipcRenderer.invoke('mocha:brain-chat', payload),
+  brainRoute: (payload) => ipcRenderer.invoke('mocha:brain-route', payload),
   brainVisionQuip: (payload) => ipcRenderer.invoke('mocha:brain-vision-quip', payload),
   brainAbort: () => ipcRenderer.send('mocha:brain-abort'),
   brainSave: (patch) => ipcRenderer.send('mocha:brain-save', patch),

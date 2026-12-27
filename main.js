@@ -172,7 +172,8 @@ const DEFAULT_CONFIG = {
   voiceLabEnabled: true,
   voiceLabActiveProfileId: '',   // set from the Voice Lab window
   // v5 local brain (Ollama)
-  brainMode: 'cloud',            // cloud (bridge) | local (Ollama, labeled)
+  brainMode: 'cloud',            // cloud | local | hybrid (recommended; auto-default when Ollama detected)
+  brainModeChosen: false,        // true once Coffee picks a mode himself
   brainOllamaUrl: 'http://localhost:11434',
   brainModel: '',
   brainVisionModel: '',
@@ -1082,11 +1083,21 @@ function buildMenu() {
           },
         },
         {
+          label: 'Hybrid (recommended) — local quick chat, cloud for memory/tools/email/job',
+          type: 'radio',
+          checked: config.brainMode === 'hybrid',
+          click: () => {
+            config.brainMode = 'hybrid'; config.brainModeChosen = true; saveConfig();
+            send('mocha:brain-config', { mode: 'hybrid' });
+            refreshTrayMenu();
+          },
+        },
+        {
           label: 'Use local Mocha for prompts (offline, labeled)',
           type: 'radio',
           checked: config.brainMode === 'local',
           click: () => {
-            config.brainMode = 'local'; saveConfig();
+            config.brainMode = 'local'; config.brainModeChosen = true; saveConfig();
             send('mocha:brain-config', { mode: 'local' });
             refreshTrayMenu();
           },
@@ -1094,9 +1105,9 @@ function buildMenu() {
         {
           label: 'Use cloud Mocha for prompts (bridge, memory + tools)',
           type: 'radio',
-          checked: config.brainMode !== 'local',
+          checked: config.brainMode === 'cloud' || !config.brainMode,
           click: () => {
-            config.brainMode = 'cloud'; saveConfig();
+            config.brainMode = 'cloud'; config.brainModeChosen = true; saveConfig();
             send('mocha:brain-config', { mode: 'cloud' });
             refreshTrayMenu();
           },
@@ -2380,7 +2391,7 @@ function privacySnapshot() {
         live: false,
         detail: paused ? 'Paused by master switch. No screenshots.'
           : config.screenAware
-            ? `Peeks about every 15 min with a visible eye cue. Destination: ${config.brainMode === 'local' ? 'local Ollama vision (stays on PC)' : 'cloud Mocha via bridge (your opt-in)'}.`
+            ? `Peeks about every 15 min with a visible eye cue. Destination: ${(config.brainMode === 'local' || config.brainMode === 'hybrid') ? 'local Ollama vision if ready (stays on PC), else cloud bridge' : 'cloud Mocha via bridge (your opt-in)'}.`
             : 'Off. No screenshots, ever, while this is off.',
         lastActivity: lastScreenCaptureAt
           ? `${fmtWhen(lastScreenCaptureAt)} → ${lastScreenCaptureDest}` : 'never this session',
@@ -2411,9 +2422,13 @@ function privacySnapshot() {
       perfActive, dndActive, ...(musicState.debug || {}) },
     routing: [
       { what: 'Typed prompts', where: config.brainMode === 'local'
-        ? 'Local Ollama brain (this PC)' : 'Cloud Mocha via bridge space' },
-      { what: 'Screen-aware comments', where: config.brainMode === 'local'
-        ? 'Local vision model (stays on PC)' : 'Cloud Mocha via bridge (opt-in)' },
+        ? 'Local Ollama brain (this PC)'
+        : config.brainMode === 'hybrid'
+          ? 'Hybrid: quick chat local Ollama; memory/tools/email/job/long prompts cloud bridge. Override any prompt with local: or cloud: prefix'
+          : 'Cloud Mocha via bridge space (override with local: prefix)' },
+      { what: 'Screen-aware comments', where: (config.brainMode === 'local' || config.brainMode === 'hybrid')
+        ? 'Local vision model if ready (stays on PC), else cloud bridge' : 'Cloud Mocha via bridge (opt-in)' },
+      { what: 'Quips + game commentary', where: 'Local (canned banks / local vision first)' },
       { what: 'Voice (Piper/XTTS) + dictation (whisper)', where: 'Local only' },
       { what: 'Wake word / face tracking / music analysis', where: 'Local only, nothing stored' },
       { what: 'Image + animation generation', where: 'Local ComfyUI on your GPU' },
@@ -2840,7 +2855,15 @@ function initLocalModules() {
     },
   });
   brainLocal.registerIpc(ipcMain, send);
-  brainLocal.status().then((st) => { brainStatusCache = st; refreshTrayMenu(); }).catch(() => {});
+  brainLocal.status().then((st) => {
+    brainStatusCache = st;
+    if (st && st.ready && !config.brainModeChosen && config.brainMode !== 'hybrid') {
+      config.brainMode = 'hybrid'; saveConfig();
+      send('mocha:brain-config', { mode: 'hybrid' });
+      send('mocha:quip', 'Ollama detected — Hybrid brain on: quick chat stays local, big stuff goes cloud. Tray → Local brain to change it ☕️');
+    }
+    refreshTrayMenu();
+  }).catch(() => {});
 }
 
 const imageGen = createImageGen({
@@ -3092,7 +3115,7 @@ ipcMain.on('mocha:game-commentary-set-enabled', (_e, enabled) => {
 });
 ipcMain.on('mocha:brain-save', (_e, patch) => {
   if (!patch || typeof patch !== 'object') return;
-  if (['cloud', 'local'].includes(patch.brainMode)) config.brainMode = patch.brainMode;
+  if (['cloud', 'local', 'hybrid'].includes(patch.brainMode)) { config.brainMode = patch.brainMode; config.brainModeChosen = true; }
   if (typeof patch.brainModel === 'string') config.brainModel = patch.brainModel;
   if (typeof patch.brainVisionModel === 'string') config.brainVisionModel = patch.brainVisionModel;
   saveConfig();
@@ -3225,7 +3248,7 @@ ipcMain.handle('mocha:init', () => ({
   voiceLab: {
     status: voiceLab ? voiceLab.status() : null,
   },
-  brain: { mode: config.brainMode === 'local' ? 'local' : 'cloud' },
+  brain: { mode: ['local','hybrid'].includes(config.brainMode) ? config.brainMode : 'cloud' },
   imageGen: imageGen.getStatus(),
   gameCommentary: gameCommentary.getState(),
   studioAssignments: (() => { try { return animationStudio.assignments(); } catch (_) { return {}; } })(),
@@ -3822,7 +3845,7 @@ async function screenAwareComment() {
   if (ambientWin && !ambientWin.isDestroyed()) return; // not while ambient/sleeping
   if (behavior.screenPausedUntil > Date.now()) return; // paused
   if (behavior.typing) return; // never while he's typing / bubble focused
-  if (config.brainMode === 'local' && brainLocal) {
+  if ((config.brainMode === 'local' || config.brainMode === 'hybrid') && brainLocal) {
     // Local vision quip: screenshot never leaves the PC.
     try {
       const st = await brainLocal.status();

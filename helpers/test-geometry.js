@@ -29,4 +29,22 @@ for (const sc of [0.7, 0.82, 1, 1.24, 1.5, 1.6]) {
 }
 assert.strictEqual(g.clampScale(9), 1.6);
 assert.strictEqual(g.clampScale(0.1), 0.7);
+// Legs seam at continuous custom scales 70-160%: stage width = window
+// width (CSS cancels app padding), stage height = 1.4x width. Clip renders
+// square at stage width, height 72% of stage; legs 104% wide / 48.3% tall.
+// Pants alpha width is 470/800 of legs element; seam overlap (clip bottom
+// vs legs top) must stay a constant fraction of stage height.
+for (let pct = 70; pct <= 160; pct += 5) {
+  const w = g.windowSize('M', { scale: pct / 100, fullBody: true, bubbleHeight: 232 });
+  const stageW = w.width, stageH = w.stageHeight;
+  assert.ok(Math.abs(stageH / stageW - 1.4) < 0.02, 'stage aspect ' + pct);
+  const legsW = stageW * 1.04, legsH = stageH * 0.483;
+  assert.ok(Math.abs(legsH / legsW - 520 / 800) < 0.01, 'legs crop ratio ' + pct);
+  const pantsW = legsW * (470 / 800);
+  assert.ok(Math.abs(pantsW / stageW - 0.611) < 0.005, 'pants/clip width ratio ' + pct);
+  const clipBottom = stageW; // square clip rendered at stage width
+  const legsTop = stageH - legsH;
+  const overlap = (clipBottom - legsTop) / stageH;
+  assert.ok(overlap > 0.19 && overlap < 0.21, 'seam overlap fraction ' + pct + ' ' + overlap);
+}
 console.log('geometry tests pass');

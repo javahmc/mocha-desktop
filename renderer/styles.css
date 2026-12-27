@@ -169,6 +169,14 @@ button:active { transform: scale(.95); }
 #stage {
   position: relative;
   flex: none;
+  /* Seam fix: stage spans full window width (cancel #app 10px side
+     padding) so stage aspect is exactly geometry's 1.4 at EVERY custom
+     scale 70-160%. Fixed padding made aspect drift with size, so the
+     legs layer (width %) and waist-up clip (height %) scaled at
+     different rates and the pants seam broke on slider resize. */
+  width: calc(100% + 20px);
+  margin-left: -10px;
+  aspect-ratio: 5 / 7;
   height: var(--stage-h, 476px); /* v5.5 aspect-locked, set by main geometry */
   min-height: 0;
   cursor: grab;
@@ -201,7 +209,7 @@ button:active { transform: scale(.95); }
   /* v5.5.2: pants-only crop (800x520) scaled so pants width matches the
      waist-up clip's hip width (~52% of stage); top overlaps behind clip. */
   width: 104%;
-  height: auto;
+  height: 48.3%; /* = 104% width x 520/800 crop ratio, at 1.4 stage aspect */
   max-width: none;
   object-fit: contain;
   object-position: bottom center;

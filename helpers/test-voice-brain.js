@@ -201,6 +201,18 @@ async function main() {
     assert.strictEqual(bt.sanitizeModelName('x; rm -rf'), '');
   });
 
+  await ok('hybrid routePrompt: quick local, tools cloud, prefix wins', () => {
+    assert.strictEqual(bt.routePrompt('hey girl, hype me up', 'hybrid').route, 'local');
+    assert.strictEqual(bt.routePrompt('check my email for recruiters', 'hybrid').route, 'cloud');
+    assert.strictEqual(bt.routePrompt('what jobs came in?', 'hybrid').route, 'cloud');
+    assert.strictEqual(bt.routePrompt('x'.repeat(300), 'hybrid').route, 'cloud');
+    assert.deepStrictEqual(bt.routePrompt('local: check email', 'cloud'),
+      { route: 'local', text: 'check email', reason: 'prefix override' });
+    assert.strictEqual(bt.routePrompt('cloud: hi', 'local').route, 'cloud');
+    assert.strictEqual(bt.routePrompt('hi', 'local').route, 'local');
+    assert.strictEqual(bt.routePrompt('hi', 'cloud').route, 'cloud');
+  });
+
   console.log('brain-local with mock Ollama fetch');
   const brainTmp = fs.mkdtempSync(path.join(os.tmpdir(), 'mocha-v5-brain-'));
   const ndjson = [

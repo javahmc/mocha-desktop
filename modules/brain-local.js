@@ -75,6 +75,22 @@ const VISION_QUIP_PROMPT = [
 /* ---------------- pure helpers (unit-tested) ---------------- */
 
 const VISION_RE = /(llava|bakllava|moondream|minicpm-v|qwen[^:]*vl|llama3\.2-vision|vision)/i;
+
+/* Hybrid routing: quick chat/quips stay local; anything needing memory,
+ * tools, email, job search, files or the web goes cloud. Prefix override
+ * 'local:' / 'cloud:' always wins and is stripped. */
+const CLOUD_RE = /\b(email|gmail|inbox|recruiter|job|jobs|resume|résumé|interview|calendar|schedule|remember|memory|search|look up|google|file|files|folder|drive|github|repo|apply|application|send|message|text|call|book|buy|order|price|weather|news|code|bug|build|update|install|download|document|spreadsheet|money|bank|pay|bill)\b/i;
+function routePrompt(text, mode) {
+  const raw = String(text || '');
+  const m = raw.match(/^\s*(local|cloud)\s*:\s*/i);
+  if (m) return { route: m[1].toLowerCase(), text: raw.slice(m[0].length), reason: 'prefix override' };
+  if (mode === 'local') return { route: 'local', text: raw, reason: 'local mode' };
+  if (mode !== 'hybrid') return { route: 'cloud', text: raw, reason: 'cloud mode' };
+  if (CLOUD_RE.test(raw)) return { route: 'cloud', text: raw, reason: 'needs memory/tools/email/job' };
+  if (raw.trim().length > 220) return { route: 'cloud', text: raw, reason: 'long/complex prompt' };
+  return { route: 'local', text: raw, reason: 'quick chat — local Ollama' };
+}
+
 function classifyModel(name) {
   return VISION_RE.test(String(name || '')) ? 'vision' : 'chat';
 }
@@ -169,7 +185,7 @@ function createBrainLocal(opts) {
     const base = {
       ok: true,
       url: baseUrl(),
-      mode: cfg('brainMode', 'cloud') === 'local' ? 'local' : 'cloud',
+      mode: ['local','hybrid'].includes(cfg('brainMode','cloud')) ? cfg('brainMode','cloud') : 'cloud',
       label: 'local Mocha',
       recommendations: RECOMMENDATIONS,
       logPath,
@@ -330,6 +346,7 @@ function createBrainLocal(opts) {
   function registerIpc(ipcMain, send, hooks) {
     const h = hooks || {};
     ipcMain.handle('mocha:brain-status', () => status());
+    ipcMain.handle('mocha:brain-route', (_e, payload) => routePrompt(payload && payload.text, cfg('brainMode', 'cloud')));
     ipcMain.handle('mocha:brain-chat', async (_e, payload) => {
       const p = payload || {};
       const id = p.id || null;
@@ -362,7 +379,7 @@ function createBrainLocal(opts) {
       readLogTail(payload && payload.max));
   }
 
-  return { status, chat, visionQuip, abort, clearHistory,
+  return { status, chat, visionQuip, abort, clearHistory, routePrompt,
     readLogTail, registerIpc, logPath,
     get lastStatus() { return lastStatus; } };
 }
@@ -373,6 +390,6 @@ module.exports = {
   SETUP_GUIDE,
   DEFAULT_SYSTEM,
   VISION_QUIP_PROMPT,
-  _test: { classifyModel, pickModel, makeNdjsonParser,
+  _test: { classifyModel, pickModel, makeNdjsonParser, routePrompt,
     stripDataUrl, sanitizeModelName },
 };

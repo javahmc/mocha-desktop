@@ -74,7 +74,7 @@
           state.chatModel = st.chatModel || null;
           state.visionModel = st.visionModel || null;
           state.setupGuide = st.setupGuide || null;
-          if (st.mode) state.mode = st.mode;
+          if (st.mode) state.mode = ['local','hybrid'].includes(st.mode) ? st.mode : 'cloud';
         }
       } catch (_) {}
     }
@@ -159,7 +159,7 @@
   }
 
   function setMode(mode) {
-    const next = mode === 'local' ? 'local' : 'cloud';
+    const next = ['local','hybrid'].includes(mode) ? mode : 'cloud';
     if (next === state.mode) return state.mode;
     state.mode = next;
     if (state.bridge && state.bridge.brainSave) {
@@ -168,7 +168,9 @@
     if (state.setStatus) {
       state.setStatus(next === 'local'
         ? 'Local Mocha mode — offline brain, labeled in the bubble.'
-        : 'Cloud Mocha mode — full memory + tools via the bridge.');
+        : next === 'hybrid'
+          ? 'Hybrid mode — quick chat local, memory/tools/email/job cloud. Prefix local: or cloud: to override.'
+          : 'Cloud Mocha mode — full memory + tools via the bridge.');
     }
     if (state.onModeChange) {
       try { state.onModeChange(next); } catch (_) {}
@@ -254,8 +256,9 @@
         + '<div class="hint">Recommended for your 3080 (10GB): '
         + 'qwen2.5:7b chat · qwen2.5vl:7b vision.</div>'
         + '<button type="button" data-act="mode">'
-        + (state.mode === 'local' ? 'Switch to cloud Mocha'
-          : 'Switch to local Mocha') + '</button>'
+        + (state.mode === 'hybrid' ? 'Mode: Hybrid (recommended) → local'
+          : state.mode === 'local' ? 'Mode: Local → cloud'
+          : 'Mode: Cloud → hybrid') + '</button>'
         + '<button type="button" data-act="refresh">Re-check</button>'
         + '<button type="button" data-act="close">Close</button>';
     }
@@ -267,7 +270,7 @@
         if (btn.dataset.act === 'close') togglePanel(false);
         else if (btn.dataset.act === 'refresh') refreshStatus();
         else if (btn.dataset.act === 'mode') {
-          setMode(state.mode === 'local' ? 'cloud' : 'local');
+          setMode(state.mode === 'cloud' ? 'hybrid' : state.mode === 'hybrid' ? 'local' : 'cloud');
         }
       });
     });
@@ -293,7 +296,7 @@
     state.setStatus = o.setStatus || null;
     state.onModeChange = o.onModeChange || null;
     state.onState = o.onState || null;
-    if (o.mode) state.mode = o.mode === 'local' ? 'local' : 'cloud';
+    if (o.mode) state.mode = ['local','hybrid'].includes(o.mode) ? o.mode : 'cloud';
     state.inited = true;
     if (state.bridge && state.bridge.on && !state._listening) {
       state._listening = true;
@@ -308,7 +311,7 @@
       });
       state.bridge.on('mocha:brain-config', (cfg) => {
         if (!cfg) return;
-        if (cfg.mode) state.mode = cfg.mode === 'local' ? 'local' : 'cloud';
+        if (cfg.mode) state.mode = ['local','hybrid'].includes(cfg.mode) ? cfg.mode : 'cloud';
         if (cfg.togglePanel) togglePanel();
         if (cfg.refreshStatus) refreshStatus();
         emitState();

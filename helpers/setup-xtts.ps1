@@ -5,7 +5,7 @@
 .DESCRIPTION
   Builds a self-contained Python environment for XTTS-v2 under
   %APPDATA%\MochaDesktop\models\xtts\ :
-    python\       embeddable CPython 3.11 (no system Python touched)
+    python\       full CPython 3.11 (NuGet, headers incl.; no system Python touched)
     python\Lib\site-packages\  PyTorch (CUDA 12.1) + Coqui TTS
     model-cache\  XTTS-v2 weights (~1.8GB, downloads on first worker start)
     installed.json  marker the app checks
@@ -52,30 +52,62 @@ try {
   $pythonExe = Join-Path $pythonDir 'python.exe'
   New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
 
-  # ---- 1. Embeddable Python 3.11 -------------------------------------
-  if (-not (Test-Path $pythonExe)) {
-    Report 2 'Downloading Python 3.11 (embeddable, ~11MB)…'
-    $pyZip = Join-Path $InstallDir 'python-embed.zip'
+  # ---- 1. Full Python 3.11 (NuGet, with headers) ---------------------
+  # Embeddable Python has no Include/Python.h, so TTS's monotonic_align
+  # C extension cannot compile. NuGet 'python' package is the full
+  # distribution (Include/, libs/, Lib/, pip) in a zip: tools\ is the
+  # install root. Existing embeddable envs migrate: site-packages
+  # (torch! ~2.5GB) and Scripts are preserved across the swap.
+  $headers = Join-Path $pythonDir 'Include\Python.h'
+  if (-not (Test-Path $headers)) {
+    Report 2 'Downloading full Python 3.11 (NuGet, with headers)…'
+    $pyZip = Join-Path $InstallDir 'python-nuget.zip'
+    $pyTmp = Join-Path $InstallDir 'python-nuget-tmp'
     Invoke-WebRequest -UseBasicParsing `
-      -Uri 'https://www.python.org/ftp/python/3.11.9/python-3.11.9-embed-amd64.zip' `
+      -Uri 'https://www.nuget.org/api/v2/package/python/3.11.9' `
       -OutFile $pyZip
-    Report 5 'Extracting Python…'
-    Expand-Archive -LiteralPath $pyZip -DestinationPath $pythonDir -Force
+    Report 5 'Extracting Python (preserving installed packages)…'
+    if (Test-Path $pyTmp) { Remove-Item $pyTmp -Recurse -Force }
+    Expand-Archive -LiteralPath $pyZip -DestinationPath $pyTmp -Force
     Remove-Item $pyZip -Force
-    # Embeddable builds ship with site-packages disabled; enable it so
-    # pip-installed packages (torch, TTS) are importable.
-    $pth = Get-ChildItem $pythonDir -Filter 'python*._pth' | Select-Object -First 1
-    if ($pth) {
-      (Get-Content $pth.FullName) -replace '^#\s*import site', 'import site' |
-        Set-Content $pth.FullName
+    $tools = Join-Path $pyTmp 'tools'
+    if (-not (Test-Path (Join-Path $tools 'Include\Python.h'))) {
+      throw 'NuGet Python package missing Include/Python.h'
+    }
+    $keepSite = Join-Path $InstallDir 'site-packages-keep'
+    $keepScripts = Join-Path $InstallDir 'Scripts-keep'
+    foreach ($keep in @($keepSite, $keepScripts)) {
+      if (Test-Path $keep) { Remove-Item $keep -Recurse -Force }
+    }
+    $oldSite = Join-Path $pythonDir 'Lib\site-packages'
+    if (Test-Path $oldSite) { Move-Item $oldSite $keepSite }
+    $oldScripts = Join-Path $pythonDir 'Scripts'
+    if (Test-Path $oldScripts) { Move-Item $oldScripts $keepScripts }
+    if (Test-Path $pythonDir) { Remove-Item $pythonDir -Recurse -Force }
+    Move-Item $tools $pythonDir
+    Remove-Item $pyTmp -Recurse -Force -ErrorAction SilentlyContinue
+    if (Test-Path $keepSite) {
+      $newSite = Join-Path $pythonDir 'Lib\site-packages'
+      if (Test-Path $newSite) { Remove-Item $newSite -Recurse -Force }
+      Move-Item $keepSite $newSite
+    }
+    if (Test-Path $keepScripts) {
+      $newScripts = Join-Path $pythonDir 'Scripts'
+      if (Test-Path $newScripts) {
+        Copy-Item (Join-Path $keepScripts '*') $newScripts -Recurse -Force
+        Remove-Item $keepScripts -Recurse -Force
+      } else { Move-Item $keepScripts $newScripts }
     }
   } else {
-    Report 5 'Python already present'
+    Report 5 'Full Python already present (headers found)'
   }
 
   # ---- 2. pip ---------------------------------------------------------
   Report 8 'Bootstrapping pip…'
   $getPip = Join-Path $InstallDir 'get-pip.py'
+  if (-not (Test-Path (Join-Path $pythonDir 'Scripts\pip.exe'))) {
+    & $pythonExe -m ensurepip --upgrade 2>$null | Out-Null
+  }
   if (-not (Test-Path (Join-Path $pythonDir 'Scripts\pip.exe'))) {
     Invoke-WebRequest -UseBasicParsing -Uri 'https://bootstrap.pypa.io/get-pip.py' -OutFile $getPip
     & $pythonExe $getPip --no-warn-script-location | Out-Null
@@ -84,21 +116,32 @@ try {
   # v5.5: no pip self-upgrade on re-runs (avoids surprise re-downloads)
 
   # ---- 3. PyTorch with CUDA (RTX 3080) --------------------------------
-  Report 15 'Installing PyTorch CUDA (~2.5GB, the big one — go get coffee)…'
-  & $pythonExe -m pip install torch==2.3.1 torchaudio==2.3.1 `
-    --index-url https://download.pytorch.org/whl/cu121 --quiet
-  if ($LASTEXITCODE -ne 0) { throw "PyTorch install failed (exit $LASTEXITCODE)" }
+  & $pythonExe -c "import torch, torchaudio" 2>$null
+  if ($LASTEXITCODE -eq 0) {
+    Report 60 'PyTorch already installed — skipping the 2.5GB download'
+  } else {
+    Report 15 'Installing PyTorch CUDA (~2.5GB, the big one — go get coffee)…'
+    & $pythonExe -m pip install torch==2.3.1 torchaudio==2.3.1 `
+      --index-url https://download.pytorch.org/whl/cu121 --quiet
+    if ($LASTEXITCODE -ne 0) { throw "PyTorch install failed (exit $LASTEXITCODE)" }
+  }
 
   # ---- 4. Coqui TTS (XTTS-v2) -----------------------------------------
   # TTS 0.22.0 setup.py imports numpy at build time; build isolation env
-  # lacks it -> ModuleNotFoundError. Preinstall numpy+build tools, then
+  # lacks it -> ModuleNotFoundError (numpy, then Cython). Preinstall
+  # numpy+Cython+build tools, then
   # install with --no-build-isolation so setup.py sees them.
   Report 65 'Installing numpy + build tools…'
-  & $pythonExe -m pip install 'numpy==1.26.4' setuptools wheel --quiet
+  & $pythonExe -m pip install 'numpy==1.26.4' 'Cython==0.29.37' setuptools wheel --quiet
   if ($LASTEXITCODE -ne 0) { throw "numpy/build-tools install failed (exit $LASTEXITCODE)" }
   Report 70 'Installing Coqui TTS (XTTS-v2)…'
-  & $pythonExe -m pip install 'TTS==0.22.0' --no-build-isolation --quiet
-  if ($LASTEXITCODE -ne 0) { throw "Coqui TTS install failed (exit $LASTEXITCODE)" }
+  # Prefer the prebuilt cp311 win_amd64 wheel: no C compile at all.
+  & $pythonExe -m pip install 'TTS==0.22.0' --only-binary=:all: --quiet
+  if ($LASTEXITCODE -ne 0) {
+    Report 75 'No wheel — building TTS from source (headers present)…'
+    & $pythonExe -m pip install 'TTS==0.22.0' --no-build-isolation --quiet
+    if ($LASTEXITCODE -ne 0) { throw "Coqui TTS install failed (exit $LASTEXITCODE). Source build also needs MSVC Build Tools." }
+  }
 
   # ---- 5. Verify --------------------------------------------------------
   Report 92 'Verifying install…'
@@ -108,7 +151,7 @@ try {
 
   @{
     installedAt = (Get-Date).ToString('o')
-    python      = '3.11.9-embed-amd64'
+    python      = '3.11.9-nuget-full'
     torch       = '2.3.1+cu121'
     tts         = '0.22.0'
     model       = 'tts_models/multilingual/multi-dataset/xtts_v2'
