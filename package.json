@@ -15,7 +15,7 @@
     "dist:win": "electron-builder --win nsis portable --publish never",
     "package:win": "electron-packager . MochaDesktop --platform=win32 --arch=x64 --out=dist --overwrite --prune=true --asar.unpackDir=\"{assets,helpers,workflows}\" --ignore=\"^/(dist|assets-pack|INTEGRATION-.*\\.md)($|/)\""
   },
-  "version": "6.1.0",
+  "version": "6.1.1",
   "dependencies": {
     "electron-updater": "^6.3.9"
   },

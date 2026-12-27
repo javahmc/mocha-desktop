@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased — Ambient scene videos play again
+## v6.1.1 — Ambient scene videos play again
 
 - **Fullscreen ambient was a frozen poster (Coffee's live video):** on any launch where the GPU wallpaper layer came up healthy, it covered the stage with the scene's still as a shader texture while boot paused every scene video — so the bedroom scene (and cheeks, pool, drive, coffee, gaming, study) never actually played their looping videos; all you saw was the poster, a slow shader drift and the GL fireflies. The cover logic is now coordinated per scene: a video-backed scene owns the stage and its video plays, and the GL layer only covers genuinely still-backed scenes (Rainy Window, Rooftop, Beach Sunset — their named videos don't ship) where the shader motion is the only life available. The Dance Room's overlay clips own the stage the same way. Trade-off to know: while a video scene is showing, the GL cursor-press warp (cheeks) and GL particles step aside — the real animation is the content.
 
