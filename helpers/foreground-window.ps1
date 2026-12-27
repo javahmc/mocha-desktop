@@ -11,7 +11,7 @@
       -File helpers\foreground-window.ps1
 
   Output (exactly one line, physical pixels — main converts to DIP):
-    {"title":"...","className":"...","x":0,"y":0,"width":0,"height":0,
+    {"title":"...","className":"...","processName":"...","x":0,"y":0,"width":0,"height":0,
      "minimized":false,"isDesktop":false}
 
   No foreground window / any failure still prints one valid JSON line
@@ -39,6 +39,9 @@ if (-not ('MochaGremlin.NativeMethods' -as [type])) {
 
         [System.Runtime.InteropServices.DllImport("user32.dll")]
         public static extern System.IntPtr GetForegroundWindow();
+
+        [System.Runtime.InteropServices.DllImport("user32.dll")]
+        public static extern uint GetWindowThreadProcessId(System.IntPtr hWnd, out uint processId);
 
         [System.Runtime.InteropServices.DllImport("user32.dll")]
         public static extern System.IntPtr GetDesktopWindow();
@@ -85,6 +88,7 @@ function Get-ForegroundWindowJson {
     $result = [ordered]@{
         title     = ''
         className = ''
+        processName = ''
         x         = 0
         y         = 0
         width     = 0
@@ -105,6 +109,17 @@ function Get-ForegroundWindowJson {
 
         $rect = New-Object MochaGremlin.NativeMethods+RECT
         $hasRect = [MochaGremlin.NativeMethods]::GetWindowRect($hwnd, [ref]$rect)
+
+        # Owning process name (v5.5.24 app-peek identity). Best-effort:
+        # a dead/denied process just leaves it empty and main falls
+        # back to the window class.
+        try {
+            $pidVal = [uint32]0
+            [void][MochaGremlin.NativeMethods]::GetWindowThreadProcessId($hwnd, [ref]$pidVal)
+            if ($pidVal -gt 0) {
+                $result.processName = [System.Diagnostics.Process]::GetProcessById([int]$pidVal).ProcessName
+            }
+        } catch {}
 
         $className = $classSb.ToString()
         $isDesktop = ($hwnd -eq [MochaGremlin.NativeMethods]::GetDesktopWindow()) -or

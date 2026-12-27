@@ -173,6 +173,7 @@ const DEFAULT_CONFIG = {
   alwaysOnTop: true,
   startWithWindows: false,
   randomOutfitSwitch: true,      // v5.5.23: random outfit every 30min–3h (Coffee's spec)
+  appPeekEnabled: true,          // v5.5.24: she turns to look when a new regular app takes focus (~40s cooldown)
   wander: true,                  // behavior engine on/off
   mischief: 'normal',            // calm | normal | feral
   screenAware: true,             // Coffee consented 2026-12-26; easy toggles everywhere
@@ -417,6 +418,7 @@ function copyDiagnosticBundle() {
       loopReport: (typeof state !== 'undefined' && state && state.loopReport) || null,
       randomOutfit: (() => { try { return randomOutfitStatus(); } catch (_) { return null; } })(),
       phoneCheck: (() => { try { return phoneCheck ? phoneCheck.status() : null; } catch (_) { return null; } })(),
+      appPeek: (() => { try { return appPeekStatus(); } catch (_) { return null; } })(),
       // v5.5.16: voice engine ground truth in every bundle — probe
       // result/error plus the setup+probe log tail (paths redacted by
       // diagnostics.redact). v5.5.13's bundle had ZERO probe entries.
@@ -640,6 +642,12 @@ function createWindow() {
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
+      // v6.0.0: the pet is essentially never the focused window while
+      // music plays elsewhere; default Chromium background throttling
+      // starves the renderer's timers (loop watcher, groove handoff
+      // backstop) — a named suspect in the v5.5.23/v5.5.24 dance
+      // loop failures. A desktop pet's render loop must not throttle.
+      backgroundThrottling: false,
     },
   });
   if (state.alwaysOnTop) win.setAlwaysOnTop(true, 'screen-saver');
@@ -1382,6 +1390,17 @@ function buildMenu() {
         config.randomOutfitSwitch = config.randomOutfitSwitch === false;
         saveConfig();
         scheduleRandomOutfit();
+        refreshTrayMenu();
+      },
+    },
+    {
+      label: 'App peek (turns to look at new apps)',
+      type: 'checkbox',
+      checked: config.appPeekEnabled !== false,
+      click: () => {
+        config.appPeekEnabled = config.appPeekEnabled === false;
+        saveConfig();
+        startForegroundPolling();
         refreshTrayMenu();
       },
     },
@@ -3145,13 +3164,86 @@ function foregroundHelperPath() {
     .replace('app.asar', 'app.asar.unpacked');
 }
 
+/* ---------- v5.5.24 app peek ----------
+ * When the foreground app CHANGES to a regular, non-gaming app, the
+ * renderer gets mocha:app-peek and she turns around to look at it,
+ * then resumes. Anti-spam + ignore rules all live here:
+ *  - ~40s cooldown between peeks.
+ *  - Identity is the foreground PROCESS (helper reports processName),
+ *    so tab switches inside one app never retrigger. Only a change
+ *    from the previous non-own app counts — clicking her window and
+ *    clicking back to the same app is not a new app.
+ *  - Ignored: her own windows (own process / "Mocha" titles), the
+ *    shell/desktop, the lock screen + shell hosts, minimized
+ *    windows, fullscreen apps, games (the game-commentary
+ *    classifier, incl. unknown-fullscreen), and anything while
+ *    perf mode / DND is active. */
+const appPeek = { lastAppIdentity: '', lastAt: 0, count: 0, lastApp: '' };
+const APP_PEEK_COOLDOWN_MS = 40000;
+const APP_PEEK_SHELL_CLASSES = ['Progman', 'WorkerW', '#32769', 'Shell_TrayWnd'];
+const APP_PEEK_SKIP_PROCS = [
+  'lockapp', 'logonui', 'shellexperiencehost', 'startmenuexperiencehost',
+  'searchhost', 'searchapp', 'textinputhost',
+];
+function appPeekStatus() {
+  return {
+    enabled: config.appPeekEnabled !== false,
+    cooldownMs: APP_PEEK_COOLDOWN_MS,
+    count: appPeek.count,
+    lastAt: appPeek.lastAt ? new Date(appPeek.lastAt).toISOString() : null,
+    lastApp: appPeek.lastApp || null,
+  };
+}
+function appPeekSample(raw, rect) {
+  if (config.appPeekEnabled === false || !raw) return;
+  const proc = String(raw.processName || '').trim().toLowerCase();
+  const className = String(raw.className || '');
+  const title = String(raw.title || '');
+  // Shell / desktop / minimized: not an app arrival; don't even track.
+  if (raw.isDesktop || raw.minimized) return;
+  if (APP_PEEK_SHELL_CLASSES.includes(className)) return;
+  // Her own windows: same process as the app, or a Mocha-titled window.
+  const ownProc = path.basename(process.execPath).replace(/\.exe$/i, '').toLowerCase();
+  if (proc && (proc === ownProc || proc === 'electron')) return;
+  if (/\bmocha\b/i.test(title)) return;
+  // Lock screen + shell hosts are never "an app he opened".
+  if (APP_PEEK_SKIP_PROCS.includes(proc)) return;
+  // UWP apps share one host process — tell them apart by title.
+  const identity = proc === 'applicationframehost'
+    ? 'uwp:' + title.toLowerCase()
+    : (proc || className.toLowerCase());
+  if (!identity) return;
+  const changed = identity !== appPeek.lastAppIdentity;
+  appPeek.lastAppIdentity = identity;
+  if (!changed) return;
+  if (perfActive || dndActive) return;
+  if (Date.now() - appPeek.lastAt < APP_PEEK_COOLDOWN_MS) return;
+  // Fullscreen + games: reuse the game-commentary classifier over the
+  // DIP rect (same units as the primary display size).
+  try {
+    const disp = screen.getPrimaryDisplay().size;
+    const verdict = classifyForegroundWindow({
+      title, className,
+      x: rect && rect.x, y: rect && rect.y,
+      width: rect && rect.width, height: rect && rect.height,
+      minimized: raw.minimized, isDesktop: raw.isDesktop,
+    }, disp);
+    if (verdict && (verdict.isGame || verdict.fullscreenLikely)) return;
+  } catch (_) { /* classifier hiccup: fall through, fullscreen check below still guards */ }
+  if (foregroundIsFullscreen() || fullscreenTracker.isActive()) return;
+  appPeek.lastAt = Date.now();
+  appPeek.count++;
+  appPeek.lastApp = proc || className;
+  send('mocha:app-peek', { app: appPeek.lastApp });
+}
+
 function pollForegroundWindow() {
   if (quitting) return;
   if (!config.gremlinWindowPerch && !config.gameCommentaryEnabled
       && !config.watchTogetherEnabled
       && config.afkSuperIdleEnabled === false && !(config.musicSuperIdleMinutes > 0)
       && config.perfModeEnabled === false && !config.dndAutoFullscreen
-      && !config.dndAutoInterview) return;
+      && !config.dndAutoInterview && config.appPeekEnabled === false) return;
   if (process.platform !== 'win32') return;
   if (!win || win.isDestroyed() || !win.isVisible()) return;
   if (ambientWin && !ambientWin.isDestroyed()) return;
@@ -3180,6 +3272,7 @@ function pollForegroundWindow() {
       lastForegroundTitle = String(raw.title || ''); // local-only DND check
       lastForegroundClass = String(raw.className || '');
       evaluatePerfAndDnd();
+      appPeekSample(raw, rect); // v5.5.24: turn-to-look on new regular apps
       // Title stays on this PC: renderer only, never logged or sent anywhere.
       gameCommentary.notifyForegroundWindow(raw); // title stays on this PC
       // v5.6 watch-together: title TEXT only, local only, no screenshots.
@@ -3195,7 +3288,7 @@ function startForegroundPolling() {
       && !config.watchTogetherEnabled
       && config.afkSuperIdleEnabled === false && !(config.musicSuperIdleMinutes > 0)
       && config.perfModeEnabled === false && !config.dndAutoFullscreen
-      && !config.dndAutoInterview) return;
+      && !config.dndAutoInterview && config.appPeekEnabled === false) return;
   gremlinFgTimer = setInterval(pollForegroundWindow,
     Math.max(1000, config.gremlinForegroundPollMs || 2000));
   pollForegroundWindow();
@@ -3219,6 +3312,7 @@ const { createBrainLocal } = require('./modules/brain-local');
 const { createImageGen, registerImageGenIpc } = require('./modules/image-gen');
 const {
   createGameCommentary, registerGameCommentaryIpc, makeDesktopCapturerCapture,
+  classifyForegroundWindow,
 } = require('./modules/game-commentary');
 const workerw = require('./modules/wallpaper-workerw');
 let voiceLocal = null;

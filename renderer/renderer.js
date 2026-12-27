@@ -747,16 +747,42 @@ function loopBegin(file, gen) {
  * the groove to loop forever. A stale handoff (a newer playState
  * bumped the generation) aborts silently. */
 function armGrooveHandoff(el, gen, groove) {
+  // Disarm any earlier arm on this element first: playState's start()
+  // can run twice for one playState (oncanplay + the readyState rAF
+  // safety), and re-arming without disarming orphans the first
+  // listener/timer pair — the orphaned backstop later re-swaps the
+  // groove mid-loop (see doSwap notes).
+  if (el._grooveEnded) { el.removeEventListener('ended', el._grooveEnded); el._grooveEnded = null; }
+  if (el._grooveTimer) { clearTimeout(el._grooveTimer); el._grooveTimer = null; }
   const doSwap = () => {
     if (el._grooveEnded) { el.removeEventListener('ended', el._grooveEnded); el._grooveEnded = null; }
     if (el._grooveTimer) { clearTimeout(el._grooveTimer); el._grooveTimer = null; }
     if (gen !== animGen) return; // superseded: a new state owns the stage
+    // The element still carries playState's oncanplay -> start(); when
+    // the groove load fires canplay, start() would re-run: loopBegin
+    // back to the intro + a second handoff arm (orphaned timer ->
+    // mid-loop re-swap -> play() interrupted by the reload -> element
+    // left PAUSED on the groove's first frame, which is a mid-swing
+    // pose — Coffee's v5.5.24 freeze). The swap owns the element now.
+    el.oncanplay = null;
+    el.onerror = null;
     el.src = assetUrl(groove.groove);
     el.loop = true; // native loop of the boomerang file — the whole point
     el.play().catch(() => {});
     loopBegin(groove.groove, gen);
     loopCtx.mode = 'boomerang-native-loop';
     reportLoop();
+    // Re-assert until currentTime provably advances: if this play()
+    // was swallowed (AbortError race, element landed paused/ended),
+    // the groove path otherwise has NO recovery — the loop watcher
+    // skips groove-managed files by design.
+    const t0 = el.currentTime;
+    [500, 1500, 3000].forEach((ms) => setTimeout(() => {
+      if (gen !== animGen || videos[activeVideo] !== el) return;
+      if (el.paused || el.ended || el.currentTime === t0) {
+        el.play().catch(() => {});
+      }
+    }, ms));
   };
   el._grooveEnded = () => doSwap();
   el.addEventListener('ended', el._grooveEnded);
@@ -812,7 +838,26 @@ setInterval(() => {
   // v5.5.24: boomerang-managed files own their loop (native loop /
   // 'ended' handoff) — the watcher must not seam-crossfade the
   // groove file or rescue-seek the intro.
-  if (loopCtx.key && GROOVE_MANAGED.has(loopCtx.key)) return;
+  if (loopCtx.key && GROOVE_MANAGED.has(loopCtx.key)) {
+    // v6.0.0: "owns its loop" must not mean "no rescue, ever". If the
+    // groove element sits paused/ended mid-dance, nudge it playing;
+    // if currentTime is frozen while it claims to play, reload the
+    // source once (rate-capped). A statue mid-swing with the host
+    // bounce still running is the v5.5.24 failure this guards.
+    if (loopCtx.gen === animGen && currentState.startsWith('dance') && !oneShot) {
+      if (v.paused || v.ended) { v.play().catch(() => {}); loopCtx._grooveT = null; }
+      else if (loopCtx._grooveT === v.currentTime) {
+        if (!loopCtx._grooveStuckAt) loopCtx._grooveStuckAt = Date.now();
+        else if (Date.now() - loopCtx._grooveStuckAt > 2000
+          && Date.now() - (loopCtx._grooveReloadAt || 0) > 10000) {
+          loopCtx._grooveReloadAt = Date.now();
+          loopCtx._grooveStuckAt = null;
+          try { const t = v.currentTime; v.src = assetUrl(loopCtx.file); v.loop = true; v.currentTime = t; v.play().catch(() => {}); } catch (_) {}
+        }
+      } else { loopCtx._grooveT = v.currentTime; loopCtx._grooveStuckAt = null; }
+    }
+    return;
+  }
   // An ended region clip (watcher starved by a throttled timer) must
   // never sit frozen on the settle frame: restart it in the groove.
   if (v.ended && loopCtx.file && LOOP_REGIONS[loopCtx.key]) {
