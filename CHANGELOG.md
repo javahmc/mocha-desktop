@@ -1,5 +1,11 @@
 # Changelog
 
+## v6.0.1 — Dance Variety + Black-Box Fix
+
+- **Dance variety (the headline):** dances are now drawn from per-BPM lane pools instead of a fixed map — the mid lane alternates the signature groove and the turnaround (never the same pick twice in a row), and a continuous music session re-draws every ~25 seconds, since playlist gaps never break the session for the old every-3rd-start rule. Manual dances (♪ / Ctrl+Shift+D / tray) draw from the pool too.
+- **Black-box fix:** software video decode is now forced. The shipped WebMs carry real alpha (verified frame-by-frame), but the Windows/NVIDIA hardware VP9 decode path drops the alpha channel and shows the clips' hidden black RGB as a solid rectangle. GPU compositing is untouched; only video decode moves to the CPU.
+- **Random dance restarts killed:** framing-tag corrections from the background classifier no longer force-restart the playing dance when the clip's playability didn't actually change, and the groove rescue reload now counts genuinely frozen watcher ticks (not wall-clock time, which misfired after PC stalls) and restores the saved position instead of restarting at 0.
+
 ## v6.0.0 — The Animation Update
 
 - **Boomerang groove loops (the fix):** the signature dance now plays a short intro once, then hands off to a pre-rendered forward+reversed groove file that loops natively — no timers, no seeks, no twin-element crossfade. The runtime region engine that failed live in v5.5.23 is retired for groove-mapped clips. Dance Room plays the same groove file.
