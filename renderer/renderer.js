@@ -14,8 +14,20 @@ const CLIPS = {
   // seamless through the dual-video machinery). The v5.5.19 sprite
   // dance (dance-anim.webp) is retired — Coffee: "not it".
   dancing: 'dance-fluid.webm', // mid-tier (90-125 BPM) dedicated dance
-  'dance-slow': 'dance-fluid.webm', // <90 sway/groove: CSS variant until Studio render assigned
+  // v5.5.25: dedicated SLOW tier clip (Coffee-approved) — slow
+  // body rolls/sways with a boomerang groove (GROOVE_LOOPS).
+  // Studio assignments still override. (A fast-tier hip-shake
+  // clip was rejected by Coffee — too much knee-bending — so the
+  // fast tier keeps the fluid dance until a replacement lands.)
+  'dance-slow': 'dance-slow.webm', // <90 sway/groove
   'dance-mid': 'dance-fluid.webm',  // 90-125 bounce: fluid video dance
+  // v5.5.25: turn-around variant (mid tier rotation — see
+  // onDanceStart): she turns around, and the boomerang loop is
+  // ONLY the three-quarter look-back segment (~1.9s–2.9s, face
+  // visible over her shoulder, hip sway — Coffee marked it
+  // himself from a screen recording; NOT the fully back-facing
+  // stretch that follows it).
+  'dance-turn': 'dance-turn.webm',
   'dance-fast': 'dance-fluid.webm', // >125 hype/jump: CSS variant until Studio render assigned
   // v5.5.22 phone check (30-min long idle): intro (pocket → phone up),
   // seamless reading loop, put-away outro, then the welcome-back
@@ -24,6 +36,10 @@ const CLIPS = {
   'phone-loop': 'idle-phone-loop.webm',
   'phone-out': 'idle-phone-out.webm',
   'welcome-back': 'idle-stretch.webm',
+  // v5.5.24 app peek: main spots a foreground-app change to a regular
+  // (non-gaming) app and she turns around to look at it, then resumes.
+  // One-shot interrupt — see the app-peek section below.
+  'app-peek': 'app-peek.webm',
   waking: 'waking.webm',
   // v5.3 Animation Studio assignable states (defaults until a render is assigned)
   sleepy: 'idle.webm',
@@ -79,6 +95,14 @@ const FRAMING_DEFAULTS = {
   'idle-phone-out.webm': 'full', 'walk-anim.webp': 'full',
   'walk-video.webm': 'full', 'skip-anim.webp': 'full',
   'mocha-still.webp': 'full',
+  // v5.5.24 new clips (all full-body video-generated).
+  'idle-bubblegum.webm': 'full', 'fourth-wall-knock.webm': 'full',
+  'fourth-wall-kiss.webm': 'full', 'app-peek.webm': 'full',
+  'dance-intro.webm': 'full', 'dance-groove.webm': 'full',
+  'dance-slow.webm': 'full',
+  'dance-slow-intro.webm': 'full', 'dance-slow-groove.webm': 'full',
+  'dance-turn.webm': 'full',
+  'dance-turn-intro.webm': 'full', 'dance-turn-groove.webm': 'full',
   // v5.5.23 outfit clips (all full-body video-generated): keyed by
   // basename — framingOf() falls back to the basename automatically.
   'pink-satin-dance.webm': 'full', 'pink-satin-idle.webm': 'full',
@@ -86,6 +110,12 @@ const FRAMING_DEFAULTS = {
   'lavender-mini-dance.webm': 'full', 'lavender-mini-idle.webm': 'full',
   'baby-blue-chrome-dance.webm': 'full', 'baby-blue-chrome-idle.webm': 'full',
   'goth-y2k-dance.webm': 'full', 'goth-y2k-idle.webm': 'full',
+  // v5.5.25 outfit boomerang intro/groove files (all full-body).
+  'pink-satin-dance-intro.webm': 'full', 'pink-satin-dance-groove.webm': 'full',
+  'y2k-baddie-dance-intro.webm': 'full', 'y2k-baddie-dance-groove.webm': 'full',
+  'lavender-mini-dance-intro.webm': 'full', 'lavender-mini-dance-groove.webm': 'full',
+  'baby-blue-chrome-dance-intro.webm': 'full', 'baby-blue-chrome-dance-groove.webm': 'full',
+  'goth-y2k-dance-intro.webm': 'full', 'goth-y2k-dance-groove.webm': 'full',
 };
 
 /* ================= v5.5.23 loop regions (Coffee's rule) =====
@@ -119,6 +149,57 @@ const LOOP_REGIONS = {
 };
 const LOOP_XFADE_SEC = 0.35;
 const SEAM_XFADE_SEC = 0.35;
+
+/* ================= v5.5.24 boomerang groove (signature dance) =====
+ * Diagnosis (Coffee's live v5.5.23 report): the fluid dance played
+ * but the [1.83, 3.17] groove loop NEVER engaged on a real install.
+ * The region engine depended on three timing mechanisms, any of
+ * which silently disables it: (1) a 50ms setInterval watcher —
+ * throttle-prone in the pet window, which is essentially never the
+ * focused window while music plays in another app; (2) a
+ * twin-element seek crossfade that needs the twin loaded + seeked
+ * within 650ms; (3) a generation guard — any intervening playState
+ * that exits via the still/WebP path never calls loopBegin, leaving
+ * loopCtx.gen stale so the watcher's region branch returns forever
+ * while the clip plays through. The VM has no GUI, so none of this
+ * was exercisable before shipping.
+ * The fix removes every timing dependency for the signature dance:
+ *   intro  — dance-intro.webm (0s → the groove-exit pose) plays ONCE;
+ *   groove — dance-groove.webm is a PRE-RENDERED boomerang of the
+ *            groove region (frames 44–76 forward, then 75–45
+ *            reversed), so a plain native `loop` is seamless by
+ *            construction: no cut, no seek, no twin, no watcher.
+ * The handoff intro → groove rides the 'ended' EVENT (plus a
+ * backstop timer), not the interval watcher. Keyed by the source
+ * clip's basename; built-in dance states only — Studio assignments
+ * and outfit dances keep the region/seam engine for now. */
+const GROOVE_LOOPS = {
+  'dance-fluid.webm': { intro: 'dance-intro.webm', groove: 'dance-groove.webm' },
+  // v5.5.25: signature slow-tier dance (body rolls/sways).
+  'dance-slow.webm': { intro: 'dance-slow-intro.webm', groove: 'dance-slow-groove.webm' },
+  // v5.5.25: turn-around variant — the groove is ONLY the
+  // three-quarter look-back segment (~1.9s–2.9s), boomeranged.
+  'dance-turn.webm': { intro: 'dance-turn-intro.webm', groove: 'dance-turn-groove.webm' },
+  // v5.5.25: outfit dances get the same boomerang treatment where
+  // the motion suits it (groove/bounce motion — all five shipped
+  // fits qualify; goth's region is the frame-verified, Coffee-
+  // approved [2.167s, 3.833s] drop → crouch-twist → rise).
+  'pink-satin-dance.webm': { intro: 'outfits/pink-satin-dance-intro.webm', groove: 'outfits/pink-satin-dance-groove.webm' },
+  'y2k-baddie-dance.webm': { intro: 'outfits/y2k-baddie-dance-intro.webm', groove: 'outfits/y2k-baddie-dance-groove.webm' },
+  'lavender-mini-dance.webm': { intro: 'outfits/lavender-mini-dance-intro.webm', groove: 'outfits/lavender-mini-dance-groove.webm' },
+  'baby-blue-chrome-dance.webm': { intro: 'outfits/baby-blue-chrome-dance-intro.webm', groove: 'outfits/baby-blue-chrome-dance-groove.webm' },
+  'goth-y2k-dance.webm': { intro: 'outfits/goth-y2k-dance-intro.webm', groove: 'outfits/goth-y2k-dance-groove.webm' },
+};
+const GROOVE_MANAGED = new Set([
+  'dance-intro.webm', 'dance-groove.webm',
+  'dance-slow-intro.webm', 'dance-slow-groove.webm',
+  'dance-turn-intro.webm', 'dance-turn-groove.webm',
+  'pink-satin-dance-intro.webm', 'pink-satin-dance-groove.webm',
+  'y2k-baddie-dance-intro.webm', 'y2k-baddie-dance-groove.webm',
+  'lavender-mini-dance-intro.webm', 'lavender-mini-dance-groove.webm',
+  'baby-blue-chrome-dance-intro.webm', 'baby-blue-chrome-dance-groove.webm',
+  'goth-y2k-dance-intro.webm', 'goth-y2k-dance-groove.webm',
+]);
 /* The walk video lives on its own element (not the dual-video stage),
  * so its region is applied there: REGION_ONLY walks loop [start, end]
  * from the first play — no intro. */
@@ -467,6 +548,7 @@ let animGen = 0;
 let musicDancing = false;
 let forcedDance = false; // v5.5.2 tray/Ctrl+Shift+D manual dance
 let danceTier = 'mid';
+let midDanceStarts = 0; // v5.5.25: turn-around variant rotation counter
 function danceState() { return 'dance-' + danceTier; }
 let overrideUntil = 0;
 let resumeTimer = null;
@@ -558,6 +640,14 @@ function playState(state, { force = false } = {}) {
     showStillForState(state);
     return;
   }
+  // v5.5.24: boomerang groove for the built-in signature dance —
+  // stage the intro file now; the groove file takes over on 'ended'
+  // (see GROOVE_LOOPS). v5.5.25: outfit dances resolve through
+  // resolveClipFile and match GROOVE_LOOPS by basename the same way.
+  // Studio assignments are excluded and keep the region/seam engine.
+  const groove = (!assignedHere && state.startsWith('dance'))
+    ? GROOVE_LOOPS[framingKey(clipFile)] : null;
+  const stageFile = groove ? groove.intro : clipFile;
   const conf = $('dance-confetti');
   if (conf) conf.hidden = !isDance;
   const assigned = clipAssignments[state];
@@ -573,9 +663,9 @@ function playState(state, { force = false } = {}) {
   // layer, mirroring the walk/skip treatment. Tempo: the WebP's frame
   // timing is baked (12fps groove); BPM tiers still switch states and
   // the music engine's host bounce carries the tempo feel.
-  if (/\.webp$/i.test(String(clipFile || ''))) {
+  if (/\.webp$/i.test(String(stageFile || ''))) {
     videos.forEach((v) => { v.classList.remove('active'); v.pause(); });
-    const url = assetUrl(clipFile);
+    const url = assetUrl(stageFile);
     if (danceImg.dataset.src !== url) {
       danceImg.dataset.src = url;
       danceImg.src = url; // (re)setting src restarts the loop cleanly
@@ -591,10 +681,16 @@ function playState(state, { force = false } = {}) {
   const prev = videos[activeVideo];
   next.oncanplay = null;
   next.onerror = null;
-  next.src = assetUrl(clipFile);
+  // Drop any stale groove handoff armed on this element by an
+  // earlier play (its gen guard would no-op it anyway; stay tidy).
+  if (next._grooveEnded) { next.removeEventListener('ended', next._grooveEnded); next._grooveEnded = null; }
+  if (next._grooveTimer) { clearTimeout(next._grooveTimer); next._grooveTimer = null; }
+  next.src = assetUrl(stageFile);
   // v5.5.23: region clips are wrapped by the loop engine, not the
   // native loop (which would play the settle beat at the file end).
-  next.loop = !LOOP_REGIONS[framingKey(clipFile)];
+  // v5.5.24: a groove intro must also play exactly once — its
+  // 'ended' hands off to the natively-looping boomerang file.
+  next.loop = groove ? false : !LOOP_REGIONS[framingKey(clipFile)];
   next.muted = true;
   const start = () => {
     if (gen !== animGen) return; // superseded switch: never stack layers
@@ -602,7 +698,8 @@ function playState(state, { force = false } = {}) {
     next.classList.add('active');
     stillEl.style.opacity = '0'; // clip owns the stage now
     activeVideo = videos.indexOf(next);
-    loopBegin(clipFile, gen);
+    loopBegin(stageFile, gen);
+    if (groove) armGrooveHandoff(next, gen, groove);
     applyRate();
     updateBubbleAnchor();
     setTimeout(() => {
@@ -635,13 +732,36 @@ function playState(state, { force = false } = {}) {
  * If the twin element can't be readied within ~650ms, the fallback
  * is a hard seek on the active element (the phase-matched points
  * make even the cut land mid-motion, never on the settle pose). */
-const loopCtx = { file: null, key: null, gen: 0, crossing: false, cycles: 0 };
+const loopCtx = { file: null, key: null, gen: 0, crossing: false, cycles: 0, mode: null };
 function loopBegin(file, gen) {
   loopCtx.file = file;
   loopCtx.key = framingKey(file);
   loopCtx.gen = gen;
   loopCtx.crossing = false;
   loopCtx.cycles = 0;
+  loopCtx.mode = null;
+}
+/* v5.5.24: intro → boomerang-groove handoff. Event-driven ('ended'),
+ * with a generous backstop timer in case 'ended' is ever swallowed.
+ * The swap re-sources the SAME element to the groove file and turns
+ * on the native loop — after this, no code needs to run at all for
+ * the groove to loop forever. A stale handoff (a newer playState
+ * bumped the generation) aborts silently. */
+function armGrooveHandoff(el, gen, groove) {
+  const doSwap = () => {
+    if (el._grooveEnded) { el.removeEventListener('ended', el._grooveEnded); el._grooveEnded = null; }
+    if (el._grooveTimer) { clearTimeout(el._grooveTimer); el._grooveTimer = null; }
+    if (gen !== animGen) return; // superseded: a new state owns the stage
+    el.src = assetUrl(groove.groove);
+    el.loop = true; // native loop of the boomerang file — the whole point
+    el.play().catch(() => {});
+    loopBegin(groove.groove, gen);
+    loopCtx.mode = 'boomerang-native-loop';
+    reportLoop();
+  };
+  el._grooveEnded = () => doSwap();
+  el.addEventListener('ended', el._grooveEnded);
+  el._grooveTimer = setTimeout(doSwap, 6000);
 }
 function loopCrossfade(target) {
   const cur = videos[activeVideo];
@@ -690,6 +810,10 @@ setInterval(() => {
   if (oneShot) return; // one-shots own their element
   const v = videos[activeVideo];
   if (!v || !v.classList.contains('active') || v.readyState < 2) return;
+  // v5.5.24: boomerang-managed files own their loop (native loop /
+  // 'ended' handoff) — the watcher must not seam-crossfade the
+  // groove file or rescue-seek the intro.
+  if (loopCtx.key && GROOVE_MANAGED.has(loopCtx.key)) return;
   // An ended region clip (watcher starved by a throttled timer) must
   // never sit frozen on the settle frame: restart it in the groove.
   if (v.ended && loopCtx.file && LOOP_REGIONS[loopCtx.key]) {
@@ -719,10 +843,11 @@ function reportLoop() {
       try {
         window.mocha.loopReport({
           regions: LOOP_REGIONS,
+          grooveLoops: GROOVE_LOOPS,
           walkRegion: WALK_REGION,
           seamXfadeSec: SEAM_XFADE_SEC,
           current: loopCtx.file
-            ? { file: loopCtx.key, cycles: loopCtx.cycles } : null,
+            ? { file: loopCtx.key, cycles: loopCtx.cycles, mode: loopCtx.mode } : null,
         });
       } catch (_) {}
     }
@@ -905,10 +1030,23 @@ const IDLE_POOL_BUILTINS = {
   ],
   uncommon: [
     { id: 'builtin-playful', label: 'Playful (locs flip + nail check)', kind: 'clip', file: 'idle-playful.webm', maxMs: 9000 },
+    // v5.5.24: bubblegum idle — a true loop (starts/ends on the same
+    // pose), so it takes the standard seam-crossfade treatment.
+    { id: 'builtin-bubblegum', label: 'Bubblegum', kind: 'clip', file: 'idle-bubblegum.webm', maxMs: 7000 },
   ],
   rare: [
     { id: 'builtin-coffee', label: 'Coffee sip', kind: 'clip', file: 'idle-coffee.webm', maxMs: 9000 },
     { id: 'builtin-snack', label: 'Snack (fries)', kind: 'clip', file: 'idle-snack.webm', maxMs: 9000 },
+    // v5.5.24 fourth-wall set: full sequences (walk up → glass beat →
+    // walk back), NOT grooves — they play once through via the
+    // one-shot machinery and are exempt from loop regions.
+    { id: 'builtin-fw-kiss', label: 'Fourth-wall kiss', kind: 'clip', file: 'fourth-wall-kiss.webm', maxMs: 11000, oneShot: true },
+    { id: 'builtin-fw-knock', label: 'Fourth-wall knock', kind: 'clip', file: 'fourth-wall-knock.webm', maxMs: 11000, oneShot: true },
+    // v5.5.25: the slow-tier dance doubles as a rare idle treat
+    // (Coffee: "can put as a random idle animation whenever") —
+    // plays the full sway clip once through via the pool's
+    // unloop machinery, separate from its dance-tier slot.
+    { id: 'builtin-slow-dance', label: 'Slow dance (body rolls)', kind: 'clip', file: 'dance-slow.webm', maxMs: 7000 },
     { id: 'builtin-dance-burst', label: 'Mini dance burst', kind: 'clip', file: 'dance-fluid.webm', maxMs: 5000 },
     { id: 'builtin-parade', label: 'Cat parade peek', kind: 'overlay', overlay: 'parade', maxMs: 6000 },
   ],
@@ -1025,6 +1163,15 @@ function playIdleEntry(entry) {
     return;
   }
   CLIPS['idle-clip'] = entry.file;
+  if (entry.oneShot) {
+    // v5.5.24: sequence entries (fourth-wall set) play ONCE through —
+    // playOneShot keeps the loop engine off the element and 'ended'
+    // (or its backstop) returns her to the resting state. The extra
+    // finish timer is a second backstop; finishIdleClip is idempotent.
+    playOneShot('idle-clip', entry.maxMs || 8000, finishIdleClip);
+    idleAnim.finishTimer = setTimeout(finishIdleClip, (entry.maxMs || 8000) + 1500);
+    return;
+  }
   playState('idle-clip', { force: true });
   // One-shot: un-loop the active clip once it is actually running; the
   // 'ended' listener (registered once below) finishes the cycle. The
@@ -1095,6 +1242,36 @@ window.MochaFraming = {
 window.MochaPhone = {
   state: () => ({ active: phone.active, phase: phone.phase }),
   _test: { enterPhone, exitPhone },
+};
+
+/* ================= v5.5.24 app peek =================
+ * Main watches the foreground window at process level; when Coffee
+ * switches to a regular, non-gaming app it sends mocha:app-peek and
+ * she turns around to look at it, then goes back to what she was
+ * doing. ALL the anti-spam/ignore rules live in main (~40s cooldown;
+ * her own windows, shell/desktop, lock screen, fullscreen and games
+ * never reach this handler). Here we only gate on her being free to
+ * react: resting at idle, no phone sequence, no one-shot running,
+ * no idle clip playing, not dragged, DND/perf off, window visible. */
+const appPeek = { count: 0, lastAt: 0 };
+function tryAppPeek() {
+  if (oneShot || phone.phase || idleAnim.playing) return;
+  if (document.hidden) return;
+  if (document.body.classList.contains('perf-mode')) return; // gaming/DND freeze
+  if (speechDnd || dragPhys.active) return;
+  if (Date.now() < overrideUntil) return; // burst/manual override
+  if (underlyingState() !== 'idle' || currentState !== 'idle') return;
+  if (framingMismatch(CLIPS['app-peek']) || !framingOf(CLIPS['app-peek'])) return;
+  appPeek.count++;
+  appPeek.lastAt = Date.now();
+  playOneShot('app-peek', 7000, () => playState(underlyingState(), { force: true }));
+}
+if (window.mocha && window.mocha.on) {
+  window.mocha.on('mocha:app-peek', () => tryAppPeek());
+}
+window.MochaAppPeek = {
+  state: () => ({ ...appPeek }),
+  _test: { tryAppPeek },
 };
 
 function refreshSleepy() {
@@ -1516,7 +1693,8 @@ document.addEventListener('contextmenu', (e) => {
   reportFraming();
   reportLoop(); // v5.5.23: ship the loop table to diagnostics too
   for (const f of new Set([...Object.values(CLIPS),
-      'walk-anim.webp', 'skip-anim.webp', 'walk-video.webm'])) {
+      'walk-anim.webp', 'skip-anim.webp', 'walk-video.webm',
+      'dance-intro.webm', 'dance-groove.webm'])) {
     queueFramingClassification(f);
   }
   if (init.layout) applyLayout(init.layout);
@@ -1978,7 +2156,18 @@ function initMusic(music) {
     panelEl: $('music-panel'),
     isBusy: musicBusy,
     say: (text) => { if (!musicBusy()) showSpeech(text); },
-    onDanceStart: () => { musicDancing = true; if (pendingCount === 0) playState(danceState()); },
+    onDanceStart: () => {
+      musicDancing = true;
+      if (pendingCount === 0) {
+        // v5.5.25: every 3rd mid-tier dance start is the
+        // turn-around variant; other tiers always play their own
+        // state. Tier changes mid-dance re-assert danceState()
+        // (the tier's base clip) via onDanceTier as before.
+        midDanceStarts++;
+        playState(danceTier === 'mid' && midDanceStarts % 3 === 0
+          ? 'dance-turn' : danceState());
+      }
+    },
     onDanceTier: (tier) => {
       danceTier = tier;
       // Smooth crossfade: playState dual-video swaps with fade (styles.css .clip).

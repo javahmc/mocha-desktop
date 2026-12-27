@@ -61,8 +61,8 @@ const factory = new Function('clipAssignments', `
 const eng = factory({});
 eng.rebuildIdlePool();
 const rp = eng.getPool();
-ok(rp.common.length === 2 && rp.uncommon.length === 1 && rp.rare.length === 4,
-  'renderer pool mirrors built-ins (common 2, uncommon 1, rare 4)');
+ok(rp.common.length === 2 && rp.uncommon.length === 2 && rp.rare.length === 7,
+  'renderer pool mirrors built-ins (common 2, uncommon 2 incl. bubblegum v5.5.24, rare 7 incl. fourth-wall kiss+knock + slow-dance idle v5.5.25)');
 // Deterministic RNG: cycle rolls through [0,1).
 function cycler() { let x = 0; return () => { x = (x + 0.0137) % 1; return x; }; }
 const rng = cycler();

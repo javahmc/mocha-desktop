@@ -496,9 +496,14 @@ function hintText() {
 // pick (V key) pins one clip. Studio-rendered dance clips slot in by
 // assigning dance-slow/mid/fast states (files land in assets/).
 const DANCE_TIERS = {
-  slow: ['../dance-fluid.webm'],
-  mid: ['../dance-fluid.webm'],
-  fast: ['../dance-fluid.webm'],
+  // v5.5.24: the signature dance in the room is the pre-rendered
+  // boomerang groove file — the overlay's native `loop` is seamless
+  // by construction (see the pet renderer's GROOVE_LOOPS note). The
+  // seek-based region wrap below no longer applies to it.
+  slow: ['../dance-slow-groove.webm'],
+  // v5.5.25: the turn-around groove joins the mid-tier shuffle.
+  mid: ['../dance-groove.webm', '../dance-turn-groove.webm'],
+  fast: ['../dance-groove.webm'],
 };
 /* v5.5.23: groove loop regions for dance clips in the room (mirror
  * of the pet renderer's LOOP_REGIONS — keep the two tables in sync).
@@ -506,7 +511,8 @@ const DANCE_TIERS = {
  * whose basename matches, including outfit dances slotted in via
  * Studio assignment or a pin. */
 const DANCE_LOOP_REGIONS = {
-  'dance-fluid.webm': { start: 1.83, end: 3.17 }, // tight groove (see renderer LOOP_REGIONS)
+  // 'dance-fluid.webm' retired from this table in v5.5.24: the room
+  // now plays the boomerang groove file natively (DANCE_TIERS above).
   'pink-satin-dance.webm': { start: 0.83, end: 3.33 },
   'y2k-baddie-dance.webm': { start: 0.67, end: 4.50 },
   'lavender-mini-dance.webm': { start: 1.54, end: 4.62 },
@@ -518,8 +524,9 @@ function danceRoomPickClip(bpm) {
   // Pins saved against retired dance clips follow the dance to its
   // current fluid-video form (v5.5.22; dance.webm → v3 WebP → fluid).
   if (prefs.danceRoomClip === '../dance.webm'
-      || prefs.danceRoomClip === '../dance-anim.webp') {
-    prefs.danceRoomClip = '../dance-fluid.webm';
+      || prefs.danceRoomClip === '../dance-anim.webp'
+      || prefs.danceRoomClip === '../dance-fluid.webm') {
+    prefs.danceRoomClip = '../dance-groove.webm';
   }
   const tier = bpm < 90 ? 'slow' : (bpm <= 125 ? 'mid' : 'fast');
   if (prefs.danceRoomClip !== 'auto') return { tier, clip: prefs.danceRoomClip };
@@ -619,7 +626,7 @@ document.addEventListener('keydown', (e) => {
       break;
     case 't': case 'T': cycleSleepTimer(); break;
     case 'v': case 'V': {
-      const opts = ['auto', '../dance-fluid.webm'];
+      const opts = ['auto', '../dance-groove.webm'];
       const i = opts.indexOf(prefs.danceRoomClip);
       prefs.danceRoomClip = opts[(i + 1) % opts.length]; savePrefs();
       flashHint(prefs.danceRoomClip === 'auto'
