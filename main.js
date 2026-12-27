@@ -30,6 +30,19 @@ const geometry = require('./modules/geometry');
 // click; without this Chromium leaves it suspended. music.js also unlocks
 // on first click as a fallback.
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
+// v6.0.1: force SOFTWARE video decode (Coffee's live v6.0.0 report:
+// every clip — clips-pack and extras alike — renders on a solid black
+// rectangle instead of transparency). The files are exonerated: real
+// alpha planes with near-black hidden RGB in every shipped WebM, and
+// this exact Electron/Chromium build composites them transparently
+// under software decode (verified headlessly: 46% of the test window
+// fully transparent, 0% opaque black). The variable that differs on
+// Coffee's machine is the Windows/NVIDIA hardware VP9 decode path
+// (D3D11), which carries no alpha channel — alpha is dropped and the
+// hidden black RGB shows as a matte. Software decode of 720x1280@24
+// VP9 is trivial for his CPU, and GPU compositing (WebGL wallpaper)
+// is untouched — only video DECODE leaves the GPU.
+app.commandLine.appendSwitch('disable-accelerated-video-decode');
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');

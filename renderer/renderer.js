@@ -21,8 +21,8 @@ const CLIPS = {
   // fast tier keeps the fluid dance until a replacement lands.)
   'dance-slow': 'dance-slow.webm', // <90 sway/groove
   'dance-mid': 'dance-fluid.webm',  // 90-125 bounce: fluid video dance
-  // v5.5.25: turn-around variant (mid tier rotation — see
-  // onDanceStart). FINAL loop spec (Coffee-locked): the
+  // v5.5.25: turn-around variant (mid lane pool — see
+  // DANCE_LANES / drawDanceState). FINAL loop spec (Coffee-locked): the
   // boomerang groove is source frames 46–65 (1.92s–2.71s)
   // of the turnaround clip — from his hand-picked pose at
   // frame 46 to the hip-pop landing at frame 65.
@@ -227,12 +227,19 @@ function reportFraming() {
 function setFraming(file, tag) {
   if (!file || (tag !== 'full' && tag !== 'waist')) return;
   const before = framingOf(file);
+  // v6.0.1: only re-drive the stage when the correction changes what
+  // the current state may actually play (mismatch status flip). The
+  // boot classifier lands corrections at unpredictable times; a
+  // correction that leaves the playing clip exactly as playable as
+  // before was force-restarting dances mid-play (Coffee's live
+  // "random restart" report).
+  const wasMismatch = framingMismatch(file);
   assetFraming[file] = tag;
   assetFraming[framingKey(file)] = assetFraming[framingKey(file)] || tag;
   if (before !== tag) {
     reportFraming();
-    // A corrected tag can change what the current state may play.
-    if (CLIPS[currentState] && framingKey(CLIPS[currentState]) === framingKey(file)) {
+    if (CLIPS[currentState] && framingKey(CLIPS[currentState]) === framingKey(file)
+        && framingMismatch(file) !== wasMismatch) {
       playState(currentState, { force: true });
     }
     if (typeof rebuildIdlePool === 'function') rebuildIdlePool();
@@ -547,8 +554,52 @@ let animGen = 0;
 let musicDancing = false;
 let forcedDance = false; // v5.5.2 tray/Ctrl+Shift+D manual dance
 let danceTier = 'mid';
-let midDanceStarts = 0; // v5.5.25: turn-around variant rotation counter
-function danceState() { return 'dance-' + danceTier; }
+/* v6.0.1 dance variety (Coffee's live v6.0.0 report: every new dance
+ * was the default). The old model was a fixed state->file map (mid AND
+ * fast both -> dance-fluid.webm) plus a %3 rule on onDanceStart that
+ * almost never fired, because clipDancing only resets after ~4s of
+ * true silence — a playlist is one endless session, so the counter
+ * never ticked. Now each BPM lane has a real pool and every dance
+ * start DRAWS from it (never the same pick twice in a row), and a
+ * continuous session re-draws every ~25s (DANCE_REDRAW_MS) since
+ * session breaks can't be relied on. Studio assignments and the
+ * outfit override in resolveClipFile still layer on top untouched. */
+const DANCE_LANES = {
+  slow: ['dance-slow'],
+  mid: ['dance-mid', 'dance-turn'],
+  fast: ['dance-mid'], // no distinct fast clip yet (hip-shake rejected)
+};
+let lastDancePick = null;
+let dancePick = 'dance-mid';
+function drawDanceState() {
+  const pool = DANCE_LANES[danceTier] || DANCE_LANES.mid;
+  const choices = pool.filter((s) => s !== lastDancePick);
+  const list = choices.length ? choices : pool;
+  dancePick = list[Math.floor(Math.random() * list.length)];
+  lastDancePick = dancePick;
+  return dancePick;
+}
+function danceState() {
+  const pool = DANCE_LANES[danceTier] || DANCE_LANES.mid;
+  if (!pool.includes(dancePick)) return drawDanceState();
+  return dancePick;
+}
+/* v6.0.1: re-draw timer for one continuous music session. Gated the
+ * same way onDanceStart is: no draws while a prompt is pending or an
+ * interaction override is holding the stage. */
+const DANCE_REDRAW_MS = 25000;
+let danceRedrawTimer = null;
+function startDanceRedraw() {
+  stopDanceRedraw();
+  danceRedrawTimer = setInterval(() => {
+    if (musicDancing && pendingCount === 0 && Date.now() > overrideUntil) {
+      playState(drawDanceState());
+    }
+  }, DANCE_REDRAW_MS);
+}
+function stopDanceRedraw() {
+  if (danceRedrawTimer) { clearInterval(danceRedrawTimer); danceRedrawTimer = null; }
+}
 let overrideUntil = 0;
 let resumeTimer = null;
 const RESUME_DELAY_MS = 3500;
@@ -845,16 +896,36 @@ setInterval(() => {
     // source once (rate-capped). A statue mid-swing with the host
     // bounce still running is the v5.5.24 failure this guards.
     if (loopCtx.gen === animGen && currentState.startsWith('dance') && !oneShot) {
-      if (v.paused || v.ended) { v.play().catch(() => {}); loopCtx._grooveT = null; }
+      if (v.paused || v.ended) { v.play().catch(() => {}); loopCtx._grooveT = null; loopCtx._grooveStuckTicks = 0; }
       else if (loopCtx._grooveT === v.currentTime) {
-        if (!loopCtx._grooveStuckAt) loopCtx._grooveStuckAt = Date.now();
-        else if (Date.now() - loopCtx._grooveStuckAt > 2000
+        // v6.0.1: count consecutive frozen WATCHER TICKS, not wall
+        // time. A global renderer stall (busy PC) freezes the video
+        // AND this watcher together; on resume the wall clock said
+        // ">2s frozen" and the rescue reloaded a healthy groove —
+        // a random mid-play restart. Ticks only accumulate while the
+        // watcher is actually running, so ~40 frozen ticks in a row
+        // means the video alone is stuck. And when the reload does
+        // fire, restore the position on loadedmetadata — setting
+        // currentTime synchronously after src could drop the seek
+        // and restart the groove at 0.
+        loopCtx._grooveStuckTicks = (loopCtx._grooveStuckTicks || 0) + 1;
+        if (loopCtx._grooveStuckTicks >= 40
           && Date.now() - (loopCtx._grooveReloadAt || 0) > 10000) {
           loopCtx._grooveReloadAt = Date.now();
-          loopCtx._grooveStuckAt = null;
-          try { const t = v.currentTime; v.src = assetUrl(loopCtx.file); v.loop = true; v.currentTime = t; v.play().catch(() => {}); } catch (_) {}
+          loopCtx._grooveStuckTicks = 0;
+          try {
+            const t = v.currentTime;
+            const restore = () => {
+              v.removeEventListener('loadedmetadata', restore);
+              try { v.currentTime = t; } catch (_) {}
+              v.play().catch(() => {});
+            };
+            v.addEventListener('loadedmetadata', restore);
+            v.src = assetUrl(loopCtx.file); v.loop = true;
+            setTimeout(restore, 1200); // metadata never lands: still recover
+          } catch (_) {}
         }
-      } else { loopCtx._grooveT = v.currentTime; loopCtx._grooveStuckAt = null; }
+      } else { loopCtx._grooveT = v.currentTime; loopCtx._grooveStuckTicks = 0; }
     }
     return;
   }
@@ -1406,8 +1477,8 @@ window.mocha.on('mocha:reply', ({ text, pendingCount: count, seenNow }) => {
 
 window.mocha.on('mocha:animate', ({ state, manual }) => {
   if (manual) manualUntil = Date.now() + 15000;
-  if (state === 'dancing') { // tray Dance test: tier clip + confetti
-    playState(danceState(), { force: true });
+  if (state === 'dancing') { // tray Dance test: lane-pool draw + confetti
+    playState(drawDanceState(), { force: true });
     scheduleResume(8000);
   } else if (state === 'milestone' || state === 'waking') burst(state, 3200);
   else {
@@ -1418,7 +1489,7 @@ window.mocha.on('mocha:animate', ({ state, manual }) => {
 
 window.mocha.on('mocha:force-dance', () => {
   forcedDance = !forcedDance;
-  if (forcedDance) { playState(danceState(), { force: true }); showSpeech('Dance break ♪'); }
+  if (forcedDance) { playState(drawDanceState(), { force: true }); showSpeech('Dance break ♪'); }
   else playState(underlyingState(), { force: true });
 });
 setInterval(() => { // forced dance yields to typing/prompt
@@ -2202,15 +2273,12 @@ function initMusic(music) {
     say: (text) => { if (!musicBusy()) showSpeech(text); },
     onDanceStart: () => {
       musicDancing = true;
-      if (pendingCount === 0) {
-        // v5.5.25: every 3rd mid-tier dance start is the
-        // turn-around variant; other tiers always play their own
-        // state. Tier changes mid-dance re-assert danceState()
-        // (the tier's base clip) via onDanceTier as before.
-        midDanceStarts++;
-        playState(danceTier === 'mid' && midDanceStarts % 3 === 0
-          ? 'dance-turn' : danceState());
-      }
+      // v6.0.1: draw from the current BPM lane's pool (never the same
+      // pick twice running) and arm the ~25s session re-draw. Tier
+      // changes mid-dance re-assert danceState() (the current pick,
+      // re-drawn if the new lane doesn't contain it) via onDanceTier.
+      startDanceRedraw();
+      if (pendingCount === 0) playState(drawDanceState());
     },
     onDanceTier: (tier) => {
       danceTier = tier;
@@ -2219,7 +2287,7 @@ function initMusic(music) {
         playState(danceState());
       }
     },
-    onDanceStop: () => { musicDancing = false; playState(underlyingState()); applyRate(); },
+    onDanceStop: () => { musicDancing = false; playState(underlyingState()); stopDanceRedraw(); applyRate(); },
     onError: (err) => {
       setStatus(err.message);
       window.MochaMusic.showPanel(true);
