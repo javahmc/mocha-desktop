@@ -209,6 +209,119 @@ async function main() {
     fs.rmSync(tmp2, { recursive: true, force: true });
   }
 
+  console.log('readiness probe + legacy adoption (v5.5.11)');
+  {
+    // Coffee's live case: TTS + torch installed BY HAND, no installed.json
+    // marker. The import probe must detect readiness, heal the marker,
+    // and setup() must short-circuit without running the installer.
+    const tmp3 = fs.mkdtempSync(path.join(os.tmpdir(), 'mocha-voicelab-probe-'));
+    const xtts3 = path.join(tmp3, 'models', 'xtts');
+    fs.mkdirSync(path.join(xtts3, 'python'), { recursive: true });
+    fs.writeFileSync(path.join(xtts3, 'python', 'python.exe'), 'x'.repeat(20000));
+    const spawnCalls = [];
+    const probeSpawn = (cmd, args) => {
+      spawnCalls.push([cmd, args]);
+      const proc = new EventEmitter();
+      proc.stdout = new EventEmitter();
+      proc.stderr = new EventEmitter();
+      proc.stdin = { write() {} };
+      proc.kill = () => {};
+      setImmediate(() => {
+        if (String(args && args[0]) === '-c') {
+          proc.stdout.emit('data', Buffer.from('mocha-xtts-ok\r\n'));
+          proc.emit('close', 0);
+        } else { proc.emit('close', 0); }
+      });
+      return proc;
+    };
+    const lab4 = createVoiceLab({
+      userDataDir: tmp3, getConfig: () => ({}), setConfig: () => {},
+      send: () => {}, spawnImpl: probeSpawn, platform: 'win32',
+      helpersDir: path.join(__dirname),
+    });
+    ok(lab4.status().xttsInstalled === false, 'no marker -> not installed yet');
+    const probed = await lab4.probeXtts();
+    ok(probed === true && lab4.effectiveInstalled() === true,
+      'import probe detects the manual install');
+    ok(fs.existsSync(path.join(xtts3, 'installed.json')),
+      'probe self-heals the installed.json marker');
+    ok(lab4.status().xttsInstalled === true, 'status reports installed after probe');
+    fs.unlinkSync(path.join(xtts3, 'installed.json')); // force the probe branch
+    const sres2 = await lab4.setup({});
+    ok(sres2.ok && sres2.alreadyReady && sres2.detected === true,
+      'setup short-circuits via probe when imports already work');
+    ok(!spawnCalls.some(([c]) => String(c).includes('powershell')),
+      'installer script never ran');
+    lab4.dispose();
+    fs.rmSync(tmp3, { recursive: true, force: true });
+  }
+  {
+    // Probe negative: imports fail -> setup falls through to the script.
+    const tmp4 = fs.mkdtempSync(path.join(os.tmpdir(), 'mocha-voicelab-probe-neg-'));
+    const xtts4 = path.join(tmp4, 'models', 'xtts');
+    fs.mkdirSync(path.join(xtts4, 'python'), { recursive: true });
+    fs.writeFileSync(path.join(xtts4, 'python', 'python.exe'), 'x'.repeat(20000));
+    const calls4 = [];
+    const negSpawn = (cmd, args) => {
+      calls4.push(cmd);
+      const proc = new EventEmitter();
+      proc.stdout = new EventEmitter();
+      proc.stderr = new EventEmitter();
+      proc.stdin = { write() {} };
+      proc.kill = () => {};
+      setImmediate(() => {
+        if (String(args && args[0]) === '-c') proc.emit('close', 1);
+        else proc.emit('close', 0);
+      });
+      return proc;
+    };
+    const lab5 = createVoiceLab({
+      userDataDir: tmp4, getConfig: () => ({}), setConfig: () => {},
+      send: () => {}, spawnImpl: negSpawn, platform: 'win32',
+      helpersDir: path.join(__dirname),
+    });
+    const sres3 = await lab5.setup({});
+    ok(calls4.some((c) => String(c).includes('powershell')),
+      'failed probe -> installer script runs');
+    ok(sres3.ok === false, 'script "success" without imports still not ready');
+    lab5.dispose();
+    fs.rmSync(tmp4, { recursive: true, force: true });
+  }
+  {
+    // Legacy userData adoption: profile created under mocha-desktop must
+    // appear (copied) when the app runs as MochaDesktop, and the config's
+    // active id must resolve to it.
+    const base = fs.mkdtempSync(path.join(os.tmpdir(), 'mocha-voicelab-adopt-'));
+    const primary = path.join(base, 'MochaDesktop');
+    const legacy = path.join(base, 'mocha-desktop');
+    const pid = 'mocha-homegirl-test1';
+    const lpDir = path.join(legacy, 'voice-lab', 'profiles', pid);
+    fs.mkdirSync(lpDir, { recursive: true });
+    fs.writeFileSync(path.join(lpDir, 'reference.wav'), fakeWav(60));
+    fs.writeFileSync(path.join(lpDir, 'profile.json'), JSON.stringify({
+      id: pid, name: 'Homegirl (legacy)', source: 'upload',
+      referenceSeconds: 60, referenceHash: 'abc123', createdAt: 123,
+      consent: { confirmed: true, note: 'friend said yes', at: 123 },
+    }));
+    let cfg6 = { voiceLabEnabled: true, voiceLabActiveProfileId: pid };
+    const lab6 = createVoiceLab({
+      userDataDir: primary,
+      getConfig: () => cfg6,
+      setConfig: (patch) => { cfg6 = { ...cfg6, ...patch }; },
+      send: () => {}, platform: 'win32',
+      helpersDir: path.join(__dirname),
+    });
+    const st6 = lab6.status();
+    ok(st6.profiles.length === 1 && st6.profiles[0].id === pid,
+      'legacy profile listed under the other userData root');
+    ok(fs.existsSync(path.join(primary, 'voice-lab', 'profiles', pid, 'profile.json')),
+      'legacy profile copied into the primary root');
+    ok(st6.activeProfileName === 'Homegirl (legacy)',
+      'config active id resolves to the adopted profile');
+    lab6.dispose();
+    fs.rmSync(base, { recursive: true, force: true });
+  }
+
   console.log('delete removes everything');
   res = lab2.deleteProfile(id);
   ok(res.ok && !fs.existsSync(path.join(tmp, 'voice-lab', 'profiles', id)),

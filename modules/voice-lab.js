@@ -136,10 +136,31 @@ function createVoiceLab(opts) {
 
   const labDir = path.join(userDataDir, 'voice-lab');
   const profilesDir = path.join(labDir, 'profiles');
-  const xttsDir = path.join(userDataDir, 'models', 'xtts');
-  const pythonExe = platform === 'win32'
-    ? path.join(xttsDir, 'python', 'python.exe')
-    : path.join(xttsDir, 'python', 'bin', 'python');
+
+  // v5.5.11 userData divergence: Electron's userData root differs by
+  // build flavour (installed productName "MochaDesktop" vs portable /
+  // dev "mocha-desktop"), so profiles and the XTTS install created under
+  // one root are invisible to the other — live evidence: config carried
+  // voiceLabActiveProfileId "mocha-homegirl-…" while Voice Lab showed
+  // "No profiles yet". Legacy sibling roots are adopted below.
+  const legacyDirs = Array.isArray(o.legacyUserDataDirs)
+    ? o.legacyUserDataDirs.slice()
+    : ['MochaDesktop', 'mocha-desktop']
+      .filter((n) => n !== path.basename(userDataDir))
+      .map((n) => path.join(path.dirname(userDataDir), n));
+
+  let xttsDir = path.join(userDataDir, 'models', 'xtts');
+  const pythonExeFor = (dir) => platform === 'win32'
+    ? path.join(dir, 'python', 'python.exe')
+    : path.join(dir, 'python', 'bin', 'python');
+  // If this root has no XTTS python but a legacy root does, use theirs.
+  if (!fs.existsSync(pythonExeFor(xttsDir))) {
+    for (const legacy of legacyDirs) {
+      const cand = path.join(legacy, 'models', 'xtts');
+      if (fs.existsSync(pythonExeFor(cand))) { xttsDir = cand; break; }
+    }
+  }
+  const pythonExe = pythonExeFor(xttsDir);
   const workerScript = path.join(helpersDir, 'xtts-worker.py')
     .replace('app.asar', 'app.asar.unpacked');
   const setupScript = path.join(helpersDir, 'setup-xtts.ps1')
@@ -160,6 +181,38 @@ function createVoiceLab(opts) {
 
   function profileDir(id) { return path.join(profilesDir, id); }
 
+  // v5.5.11: adopt profiles created under a legacy userData root (see
+  // legacyDirs above). Copies (never moves) any profile folder this root
+  // lacks, after validating its profile.json, so listing, activation,
+  // worker reference paths and caches all work from the primary root.
+  let legacyAdopted = false;
+  function adoptLegacyProfiles() {
+    if (legacyAdopted) return 0;
+    legacyAdopted = true;
+    let count = 0;
+    for (const legacy of legacyDirs) {
+      const lp = path.join(legacy, 'voice-lab', 'profiles');
+      let ids = [];
+      try {
+        ids = fs.readdirSync(lp, { withFileTypes: true })
+          .filter((e) => e.isDirectory()).map((e) => e.name);
+      } catch (_) { continue; }
+      for (const id of ids) {
+        if (!isSafeProfileId(id)) continue;
+        const dest = profileDir(id);
+        if (fs.existsSync(dest)) continue;
+        try {
+          const p = JSON.parse(fs.readFileSync(
+            path.join(lp, id, 'profile.json'), 'utf8'));
+          if (!p || p.id !== id) continue;
+          fs.cpSync(path.join(lp, id), dest, { recursive: true });
+          count++;
+        } catch (_) { /* skip unreadable legacy profile */ }
+      }
+    }
+    return count;
+  }
+
   function readProfile(id) {
     if (!isSafeProfileId(id)) return null;
     try {
@@ -172,6 +225,7 @@ function createVoiceLab(opts) {
   }
 
   function listProfiles() {
+    adoptLegacyProfiles();
     let ids = [];
     try {
       ids = fs.readdirSync(profilesDir, { withFileTypes: true })
@@ -197,6 +251,7 @@ function createVoiceLab(opts) {
   }
 
   function activeProfile() {
+    adoptLegacyProfiles();
     const id = cfg('voiceLabActiveProfileId', '');
     if (!id) return null;
     const p = readProfile(id);
@@ -298,12 +353,72 @@ function createVoiceLab(opts) {
     } catch (_) { return false; }
   }
 
+  // v5.5.11: readiness probes REALITY, not just the setup script's
+  // completion marker. Live evidence: Coffee completed the whole install
+  // by hand (pip: "Successfully installed TTS-0.22.0", torch 2.3.1+cu121)
+  // yet the marker was never written, so the Lab said "not set up yet"
+  // forever. If the xtts python can import TTS + torch, the engine IS
+  // ready — and the probe self-heals the marker so everything downstream
+  // (worker, status, tray) agrees.
+  let xttsProbe = null;        // null = unknown, true/false = probed
+  let xttsProbePromise = null;
+  function healMarker() {
+    try {
+      fs.mkdirSync(xttsDir, { recursive: true });
+      fs.writeFileSync(path.join(xttsDir, 'installed.json'), JSON.stringify({
+        probed: true, at: new Date().toISOString(),
+        note: 'Existing install detected via import probe (TTS + torch '
+          + 'importable); marker written by voice-lab self-heal.',
+      }, null, 2));
+    } catch (_) { /* marker is a cache; probe result still counts */ }
+  }
+  function probeXtts() {
+    if (xttsProbe !== null) return Promise.resolve(xttsProbe);
+    if (xttsProbePromise) return xttsProbePromise;
+    xttsProbePromise = new Promise((resolve) => {
+      let done = false;
+      const finish = (v) => {
+        if (done) return;
+        done = true;
+        xttsProbe = v;
+        if (v) healMarker();
+        resolve(v);
+      };
+      if (!fs.existsSync(pythonExe)) return finish(false);
+      let proc;
+      try {
+        proc = spawnImpl(pythonExe,
+          ['-c', 'import TTS, torch; print("mocha-xtts-ok")'],
+          { windowsHide: true });
+      } catch (_) { return finish(false); }
+      let out = '';
+      const timer = setTimeout(() => {
+        try { proc.kill(); } catch (_) {}
+        finish(false);
+      }, 90000);
+      if (timer.unref) timer.unref();
+      if (proc.stdout) proc.stdout.on('data', (d) => { out += d; });
+      if (proc.stderr) proc.stderr.on('data', () => {});
+      proc.on('error', () => { clearTimeout(timer); finish(false); });
+      proc.on('close', (code) => {
+        clearTimeout(timer);
+        finish(code === 0 && out.includes('mocha-xtts-ok'));
+      });
+    });
+    return xttsProbePromise;
+  }
+  function effectiveInstalled() { return xttsInstalled() || xttsProbe === true; }
+
   function status() {
     const active = activeProfile();
+    // Lazily probe when the marker says "not installed" — the Voice Lab
+    // window polls status, so a detected install surfaces within a poll.
+    if (!xttsInstalled() && xttsProbe === null) probeXtts();
     return {
       ok: true,
       enabled: cfg('voiceLabEnabled', true) !== false,
-      xttsInstalled: xttsInstalled(),
+      xttsInstalled: effectiveInstalled(),
+      xttsProbed: xttsProbe,
       xttsDir,
       workerReady: !!(worker && worker.ready),
       workerDevice: worker && worker.ready ? worker.device : null,
@@ -315,7 +430,7 @@ function createVoiceLab(opts) {
       // Ready = she can actually speak in the cloned voice right now-ish
       // (worker may still need its first model load).
       ready: cfg('voiceLabEnabled', true) !== false
-        && xttsInstalled() && !!active,
+        && effectiveInstalled() && !!active,
     };
   }
 
@@ -338,6 +453,22 @@ function createVoiceLab(opts) {
       onProgress({ phase: 'done', pct: 100, label: 'XTTS already set up' });
       return Promise.resolve({ ok: true, alreadyReady: true, status: status() });
     }
+    if (!so.force) {
+      // v5.5.11: before running the installer, probe reality — if TTS +
+      // torch already import (e.g. Coffee finished the install by hand),
+      // setup short-circuits to done and the marker self-heals.
+      return probeXtts().then((probed) => {
+        if (probed) {
+          onProgress({ phase: 'done', pct: 100,
+            label: 'XTTS already set up — detected your existing install' });
+          return { ok: true, alreadyReady: true, detected: true, status: status() };
+        }
+        return runSetupScript();
+      });
+    }
+    return runSetupScript();
+
+    function runSetupScript() {
     setupInFlight = new Promise((resolve) => {
       fs.mkdirSync(xttsDir, { recursive: true });
       onProgress({ phase: 'setup', pct: 1,
@@ -425,15 +556,24 @@ function createVoiceLab(opts) {
         clearInterval(watchdog);
         logLine('--- setup exited (code ' + code + ') ---');
         setupInFlight = null;
-        const ok = code === 0 && xttsInstalled();
-        onProgress(ok
-          ? { phase: 'done', pct: 100, label: 'XTTS ready — pick or record a voice in the Voice Lab' }
-          : { phase: 'error', label: 'XTTS setup hiccup (exit ' + code + '). helpers\\setup-xtts.ps1 does the same by hand.' });
-        resolve({ ok, code, error: ok ? null : tail.split('\n').slice(-3).join(' '),
-          status: status() });
+        const finishWith = (ok) => {
+          onProgress(ok
+            ? { phase: 'done', pct: 100, label: 'XTTS ready — pick or record a voice in the Voice Lab' }
+            : { phase: 'error', label: 'XTTS setup hiccup (exit ' + code + '). helpers\\setup-xtts.ps1 does the same by hand.' });
+          resolve({ ok, code, error: ok ? null : tail.split('\n').slice(-3).join(' '),
+            status: status() });
+        };
+        if (code === 0 && xttsInstalled()) return finishWith(true);
+        if (code === 0) {
+          // Script exited clean but the marker is missing — trust the
+          // import probe over the marker (v5.5.11 readiness rule).
+          xttsProbe = null; xttsProbePromise = null;
+          probeXtts().then((p) => finishWith(p));
+        } else finishWith(false);
       });
     });
     return setupInFlight;
+    }
   }
 
   /* ---------------- XTTS worker (persistent subprocess) ---------------- */
@@ -441,8 +581,12 @@ function createVoiceLab(opts) {
   function startWorker() {
     if (worker && worker.ready) return Promise.resolve(worker);
     if (workerStarting) return workerStarting;
-    if (!xttsInstalled()) {
-      return Promise.reject(new Error('XTTS not set up yet (Voice Lab → Set up XTTS)'));
+    if (!effectiveInstalled()) {
+      // Marker may just be missing — probe reality before refusing.
+      return probeXtts().then((p) => {
+        if (!p) throw new Error('XTTS not set up yet (Voice Lab → Set up XTTS)');
+        return startWorker();
+      });
     }
     workerStarting = new Promise((resolve, reject) => {
       let proc;
@@ -571,9 +715,12 @@ function createVoiceLab(opts) {
       return { ok: false, engine: 'xtts-no-profile',
         error: 'No consented voice profile active' };
     }
-    if (!xttsInstalled()) {
-      return { ok: false, engine: 'xtts-not-setup',
-        error: 'XTTS not set up yet (Voice Lab → Set up XTTS)' };
+    if (!effectiveInstalled()) {
+      const probed = await probeXtts();
+      if (!probed) {
+        return { ok: false, engine: 'xtts-not-setup',
+          error: 'XTTS not set up yet (Voice Lab → Set up XTTS)' };
+      }
     }
     const key = cacheKeyFor(profile.id, profile.referenceHash, clean);
     const cacheDir = path.join(profileDir(profile.id), 'cache');
@@ -701,7 +848,8 @@ function createVoiceLab(opts) {
 
   return { status, setup, synthesize, pregenerate, createProfile,
     setActiveProfile, deleteProfile, listProfiles, activeProfile,
-    xttsInstalled, registerIpc, dispose,
+    xttsInstalled, probeXtts, effectiveInstalled, adoptLegacyProfiles,
+    registerIpc, dispose,
     dirs: { labDir, profilesDir, xttsDir } };
 }
 
