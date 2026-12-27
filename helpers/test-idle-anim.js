@@ -189,13 +189,21 @@ ok(!/radial-gradient\(circle/.test(baseConfetti) && /radial-gradient\(ellipse/.t
 console.log('walk cycle (static)');
 ok(/id="walk-cycle"/.test(read('renderer/index.html')), 'walk-cycle img in stage markup');
 ok(/assetUrl\('walk-anim\.webp'\)/.test(rsrc), 'renderer loads walk-anim.webp');
-ok(/walkEl\.hidden = !\(walking && walkEl\.dataset\.ok === '1'\)/.test(rsrc),
-  'walk cycle shows only while walking and only if art loaded');
+ok(/showEl = \(want && want\.dataset\.ok === '1'\) \? want/.test(rsrc),
+  'cycle shows only while walking and only if its art loaded');
 ok(/#stage\.walking #still/.test(styles) && !/@keyframes walkbob/.test(styles),
   'walkbob CSS replaced by the real frames');
-ok(/#stage\.flipped #walk-cycle \{ transform: scaleX\(-1\); \}/.test(styles),
+ok(/#stage\.flipped #walk-cycle, #stage\.flipped #skip-cycle \{ transform: scaleX\(-1\); \}/.test(styles),
   'walk cycle mirrors when walking left');
 ok(/no-walk-art/.test(rsrc) && /no-walk-art/.test(styles),
   'missing walk art falls back to the still (no invisible Mocha)');
+ok(/id="skip-cycle"/.test(read('renderer/index.html')), 'skip-cycle img in stage markup');
+ok(/assetUrl\('skip-anim\.webp'\)/.test(rsrc), 'renderer loads skip-anim.webp (v2)');
+ok(/moveType === 'skip' \? skipEl : walkEl/.test(rsrc),
+  'renderer shows the cycle main picked, with cross-fallback');
+ok(/moveType: moveType \|\| 'walk'/.test(main), 'main sends moveType with walking state');
+ok(/skipChance = \{ calm: 0\.08, normal: 0\.22, feral: 0\.45 \}/.test(main),
+  'skip pick weighted by mischief tier (rarer than walk)');
+ok(/#stage\.flipped #skip-cycle/.test(styles), 'skip mirrors when walking left');
 
 console.log('\nidle-anim: ' + passed + ' checks passed');

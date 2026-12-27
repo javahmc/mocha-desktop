@@ -66,6 +66,7 @@ const promptEl = $('prompt');
 const sendBtn = $('send');
 const stillEl = $('still');
 const walkEl = $('walk-cycle');
+const skipEl = $('skip-cycle');
 const zzzEl = $('zzz');
 const stateDot = $('state-dot');
 const videos = [$('video-a'), $('video-b')];
@@ -855,11 +856,13 @@ document.addEventListener('contextmenu', (e) => {
   stillEl.src = init.stillDataUrl || assetUrl('mocha-still.webp');
   if (walkEl) { // v5.5.11 walk cycle (ships in clips-pack overlay)
     walkEl.onload = () => { walkEl.dataset.ok = '1'; };
-    walkEl.onerror = () => { // no art: stage keeps the still while walking
-      walkEl.hidden = true;
-      stageEl.classList.add('no-walk-art');
-    };
+    walkEl.onerror = () => { walkEl.hidden = true; };
     walkEl.src = assetUrl('walk-anim.webp');
+  }
+  if (skipEl) { // v5.5.13 skip cycle v2 (clips-pack overlay)
+    skipEl.onload = () => { skipEl.dataset.ok = '1'; };
+    skipEl.onerror = () => { skipEl.hidden = true; };
+    skipEl.src = assetUrl('skip-anim.webp');
   }
   if (init.layout) applyLayout(init.layout);
   if (window.ResizeObserver) {
@@ -1047,12 +1050,24 @@ window.mocha.on('mocha:watch', (payload) => {
   const text = payload && typeof payload.text === 'string' ? payload.text : '';
   if (text) showSpeech(text);
 });
-window.mocha.on('mocha:behavior', ({ flip, walking }) => {
+window.mocha.on('mocha:behavior', ({ flip, walking, moveType }) => {
   if (typeof flip === 'boolean') stageEl.classList.toggle('flipped', flip);
   if (typeof walking === 'boolean') {
     stageEl.classList.toggle('walking', walking);
-    // v5.5.11: real walk-cycle frames while wandering (replaces walkbob).
-    if (walkEl) walkEl.hidden = !(walking && walkEl.dataset.ok === '1');
+    // v5.5.11/v5.5.13: real cycle frames while wandering (walk, or the
+    // rarer skip when main's mischief-weighted pick calls for it). If the
+    // wanted art is missing, fall back to the other cycle; if neither
+    // loaded, keep the still visible (no-walk-art) — never invisible.
+    let showEl = null;
+    if (walking) {
+      const want = moveType === 'skip' ? skipEl : walkEl;
+      const other = moveType === 'skip' ? walkEl : skipEl;
+      showEl = (want && want.dataset.ok === '1') ? want
+        : (other && other.dataset.ok === '1' ? other : null);
+    }
+    if (walkEl) walkEl.hidden = showEl !== walkEl;
+    if (skipEl) skipEl.hidden = showEl !== skipEl;
+    stageEl.classList.toggle('no-walk-art', walking && !showEl);
   }
 });
 function reportTyping() {

@@ -274,13 +274,13 @@ button:active { transform: scale(.95); }
  * replace the CSS walkbob — while #stage.walking is on, the walk cycle
  * IS the character and the still/clips hide. Frames face right;
  * .flipped (walking left) mirrors the img. */
-#walk-cycle {
+#walk-cycle, #skip-cycle {
   position: absolute; inset: 0; z-index: 3;
   width: 100%; height: 100%;
   object-fit: contain; object-position: bottom center;
   pointer-events: none;
 }
-#stage.flipped #walk-cycle { transform: scaleX(-1); }
+#stage.flipped #walk-cycle, #stage.flipped #skip-cycle { transform: scaleX(-1); }
 #stage.walking #still,
 #stage.walking .clip { opacity: 0 !important; }
 #stage.no-walk-art.walking #still,

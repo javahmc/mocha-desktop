@@ -4354,13 +4354,13 @@ function cancelMovement() {
 }
 
 /* Smooth ~60fps eased window movement. */
-function moveWindowTo(targetX, targetY, durationMs, onDone) {
+function moveWindowTo(targetX, targetY, durationMs, onDone, moveType) {
   if (!win || win.isDestroyed()) return;
   cancelMovement();
   const start = win.getBounds();
   const dx = targetX - start.x;
   const dy = targetY - start.y;
-  if (Math.abs(dx) > 4) send('mocha:behavior', { flip: dx < 0, walking: true });
+  if (Math.abs(dx) > 4) send('mocha:behavior', { flip: dx < 0, walking: true, moveType: moveType || 'walk' });
   const t0 = Date.now();
   behavior.moveTimer = setInterval(() => {
     if (!win || win.isDestroyed() || quitting || !win.isVisible()) {
@@ -4432,6 +4432,11 @@ function wanderWalk() {
   behavior.mode = 'walk';
   quip('walk');
   const duration = Math.max(1800, (distance / 70) * 1000); // ~70px/s stroll
+  // v5.5.13: wander movement pick — walk is the default; the skip (v2,
+  // Blair step-hop) is the rarer gremlin-energy move, weighted by the
+  // mischief tier: calm 8% / normal 22% / feral 45%.
+  const skipChance = { calm: 0.08, normal: 0.22, feral: 0.45 }[config.mischief] ?? 0.22;
+  const moveType = Math.random() < skipChance ? 'skip' : 'walk';
   moveWindowTo(targetX, floorY, duration, () => {
     behavior.mode = 'pause';
     savePosition();
@@ -4441,7 +4446,7 @@ function wanderWalk() {
       if (Math.random() < 0.5) perchOnTaskbar(false);
       else { behavior.mode = 'perch'; send('mocha:behavior', { flip: false }); }
     }, 4000 + Math.random() * 6000);
-  });
+  }, moveType);
 }
 
 function wanderPeek() {
