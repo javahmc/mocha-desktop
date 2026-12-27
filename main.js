@@ -4152,8 +4152,9 @@ if (!gotLock) {
       const curVersion = app.getVersion();
       if (state.lastVersion && state.lastVersion !== curVersion) {
         setTimeout(() => send('mocha:quip',
-          'Updated to v' + curVersion + ' ✦ mechanic era: transparent dance, '
-          + 'legs fixed, models persist, installer behaves. Same Mocha, new tricks.'), 3500);
+          'Updated to v' + curVersion + ' ✦ new full-body still: hands on hips, '
+          + 'arms you can actually see — and my bubbles finally sit by my head, '
+          + 'not up at the ceiling. Same Mocha, better posture.'), 3500);
       }
       state.lastVersion = curVersion; saveState();
     } catch (_) {}

@@ -38,6 +38,10 @@ html, body {
     0 0 0 4px rgba(196, 181, 253, .55),
     0 10px 24px rgba(90, 40, 80, .28);
   transition: opacity .25s ease, transform .25s ease;
+  /* v5.5.18 bubble anchor: renderer sets --bubble-shift to the empty
+     band above her head in full-body mode (0 for tall art), so the
+     bubble drops to just above her head instead of the window top. */
+  transform: translateY(var(--bubble-shift, 0px));
 }
 #bubble.hidden { display: none; } /* v5.5: hidden bubble must not eat stage height */
 
@@ -251,7 +255,7 @@ button:active { transform: scale(.95); }
 #zzz {
   position: absolute;
   z-index: 3;
-  top: 6%;
+  top: calc(6% + var(--bubble-shift, 0px));
   right: 14%;
   font-weight: 800;
   color: #a78bfa;
@@ -511,7 +515,7 @@ body.bubble-hidden #eye-toggle-stage { display: inline-flex; }
 /* v5.5.2 ephemeral speech bubble: pops near her head inside the stage,
    never covers the persistent prompt bubble above it. */
 #speech {
-  position: absolute; z-index: 4; top: 2%; left: 4%; max-width: 72%;
+  position: absolute; z-index: 4; top: calc(2% + var(--bubble-shift, 0px)); left: 4%; max-width: 72%;
   background: linear-gradient(160deg, #fff7fb, #ffe4f1);
   color: #7e1d4f; border: 1.5px solid #f9a8d4; border-radius: 16px 16px 16px 4px;
   padding: 8px 11px; font-size: 13px; line-height: 1.35; font-weight: 600;

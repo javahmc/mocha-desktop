@@ -243,6 +243,7 @@ function playState(state, { force = false } = {}) {
     // states that only exist as waist-up clips. No composite, no seam.
     videos.forEach((v) => { v.classList.remove('active'); v.pause(); });
     stillEl.style.opacity = '1';
+    updateBubbleAnchor();
     const conf0 = $('dance-confetti');
     if (conf0) conf0.hidden = state !== 'milestone';
     stateDot.className = state === 'working' || state === 'making'
@@ -275,6 +276,7 @@ function playState(state, { force = false } = {}) {
     stillEl.style.opacity = '0'; // clip owns the stage now
     activeVideo = videos.indexOf(next);
     applyRate();
+    updateBubbleAnchor();
     setTimeout(() => {
       if (gen === animGen && prev !== videos[activeVideo]) {
         prev.pause();
@@ -288,6 +290,7 @@ function playState(state, { force = false } = {}) {
     if (gen !== animGen) return;
     videos.forEach((v) => v.classList.remove('active'));
     stillEl.style.opacity = '1'; // fallback still, single layer
+    updateBubbleAnchor();
   };
   next.play().catch(() => { /* autoplay muted should be fine */ });
   // Safety: if canplay already fired from cache, start on next frame.
@@ -297,6 +300,43 @@ function playState(state, { force = false } = {}) {
 function applyRate() {
   const v = videos[activeVideo];
   v.playbackRate = sleepy && currentState === 'idle' ? 0.55 : 1;
+}
+
+/* v5.5.18 — bubble anchor (Coffee: "the bubbles are a little high up").
+ * In full-body mode the stage is 5:7 but the built-in assets are square
+ * (clips 480×480 / 720×720, the old still 1600×1600): contain-fit anchors
+ * them to the stage bottom, leaving an empty band above her head — and
+ * the prompt bubble, pinned to the window top, floated far above her.
+ * Now the bubble shifts down by the band height (via --bubble-shift,
+ * which the ephemeral speech bubble and the Zzz also offset by) so it
+ * hugs her head. Tall art (the new still, walk/skip cycles) fills the
+ * stage, so the shift computes to 0 and nothing moves. Waist-up mode
+ * is unchanged. */
+function presentationAspect() {
+  const stage = $('stage');
+  if (stage.classList.contains('walking')) {
+    const img = !skipEl.hidden ? skipEl : walkEl;
+    if (img && img.naturalWidth > 0) return img.naturalWidth / img.naturalHeight;
+  }
+  const v = videos[activeVideo];
+  if (v && v.classList.contains('active') && v.videoWidth > 0) {
+    return v.videoWidth / v.videoHeight;
+  }
+  if (stillEl && stillEl.naturalWidth > 0) return stillEl.naturalWidth / stillEl.naturalHeight;
+  return null;
+}
+function updateBubbleAnchor() {
+  let shift = 0;
+  if (fullBodyOn) {
+    const stage = $('stage');
+    const aspect = presentationAspect();
+    const sw = stage.clientWidth, sh = stage.clientHeight;
+    if (aspect && sw > 0 && sh > 0) {
+      const dispH = Math.min(sh, sw / aspect);
+      shift = Math.max(0, Math.round(sh - dispH - 12)); // 12px: tail + breathing room
+    }
+  }
+  document.documentElement.style.setProperty('--bubble-shift', shift + 'px');
 }
 
 function restingState() {
@@ -455,6 +495,10 @@ function finishIdleClip() {
 videos.forEach((v) => v.addEventListener('ended', () => {
   if (idleAnim.playing && currentState === 'idle-clip') finishIdleClip();
 }));
+/* v5.5.18 bubble anchor: recompute once the presentation's intrinsic
+ * size is known (still/outfit art load, clip metadata arrival). */
+if (stillEl) stillEl.addEventListener('load', updateBubbleAnchor);
+videos.forEach((v) => v.addEventListener('loadedmetadata', updateBubbleAnchor));
 function applyIdleAnimConfig(cfg) {
   if (!cfg) return;
   if (typeof cfg.enabled === 'boolean') idleAnim.enabled = cfg.enabled;
@@ -922,6 +966,7 @@ function applyLayout(layout) {
   // waist-up): re-run the current state so it takes effect immediately.
   // Plain resizes must NOT restart clips, so only on an actual flip.
   if (currentState && prevFullBody !== fullBodyOn) playState(currentState, { force: true });
+  updateBubbleAnchor();
 }
 window.mocha.on('mocha:layout', applyLayout);
 /* v5.5 quick resize: corner drag, Ctrl+wheel, bubble slider.
@@ -1068,6 +1113,7 @@ window.mocha.on('mocha:behavior', ({ flip, walking, moveType }) => {
     if (walkEl) walkEl.hidden = showEl !== walkEl;
     if (skipEl) skipEl.hidden = showEl !== skipEl;
     stageEl.classList.toggle('no-walk-art', walking && !showEl);
+    updateBubbleAnchor();
   }
 });
 function reportTyping() {
