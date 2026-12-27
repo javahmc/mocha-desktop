@@ -16,7 +16,17 @@ assert.strictEqual(W.wearOutfit('nope', { setConfig: () => {} }).ok, false);
 assert.strictEqual(W.normalizeOutfitId('bogus'), 'signature');
 const st = W.wardrobeState(() => ({ desktopOutfit: 'espresso' }), {});
 assert.strictEqual(st.current, 'espresso');
-assert(/does NOT swap/.test(st.artNote));
+// v5.5.10: Wear This swaps the still + idle look; dance gate applies.
+assert(/swaps her still/.test(st.artNote));
+assert(/NEEDS DANCE/.test(st.artNote));
+// Dance gate: with a checker, non-dance outfits are marked + refused.
+const stGate = W.wardrobeState(() => ({}), {}, (id) => id === 'signature');
+assert.strictEqual(stGate.outfits.find((o) => o.id === 'signature').needsDance, false);
+assert.strictEqual(stGate.outfits.find((o) => o.id === 'y2k-baddie').needsDance, true);
+const refused = W.wearOutfit('y2k-baddie', { setConfig: () => {}, hasDance: () => false });
+assert.strictEqual(refused.ok, false); assert.strictEqual(refused.needsDance, true);
+const allowed = W.wearOutfit('y2k-baddie', { setConfig: (p) => { saved = p; }, hasDance: () => true });
+assert(allowed.ok && saved.desktopOutfit === 'y2k-baddie');
 
 // Dreams: date-seeded stability, due rules, one-per-date, quip once, cap
 const a = D.templateDream('2026-12-27'), b = D.templateDream('2026-12-27');

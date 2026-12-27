@@ -29,22 +29,29 @@ for (const sc of [0.7, 0.82, 1, 1.24, 1.5, 1.6]) {
 }
 assert.strictEqual(g.clampScale(9), 1.6);
 assert.strictEqual(g.clampScale(0.1), 0.7);
-// Legs seam at continuous custom scales 70-160%: stage width = window
-// width (CSS cancels app padding), stage height = 1.4x width. Clip renders
-// square at stage width, height 72% of stage; legs 104% wide / 48.3% tall.
-// Pants alpha width is 470/800 of legs element; seam overlap (clip bottom
-// vs legs top) must stay a constant fraction of stage height.
+// v5.5.10: the legs-layer composite is GONE (Coffee's toggle spec — no
+// composite in either mode). What must hold instead: full-body mode uses
+// the tall 1.4 stage (the genuine full-body still fills it), waist-up
+// (perch) mode uses the shorter stage, and the aspect stays locked at
+// every continuous scale 70-160%.
 for (let pct = 70; pct <= 160; pct += 5) {
-  const w = g.windowSize('M', { scale: pct / 100, fullBody: true, bubbleHeight: 232 });
-  const stageW = w.width, stageH = w.stageHeight;
-  assert.ok(Math.abs(stageH / stageW - 1.4) < 0.02, 'stage aspect ' + pct);
-  const legsW = stageW * 1.04, legsH = stageH * 0.483;
-  assert.ok(Math.abs(legsH / legsW - 520 / 800) < 0.01, 'legs crop ratio ' + pct);
-  const pantsW = legsW * (470 / 800);
-  assert.ok(Math.abs(pantsW / stageW - 0.611) < 0.005, 'pants/clip width ratio ' + pct);
-  const clipBottom = stageW; // square clip rendered at stage width
-  const legsTop = stageH - legsH;
-  const overlap = (clipBottom - legsTop) / stageH;
-  assert.ok(overlap > 0.19 && overlap < 0.21, 'seam overlap fraction ' + pct + ' ' + overlap);
+  const fb = g.windowSize('M', { scale: pct / 100, fullBody: true, bubbleHeight: 232 });
+  assert.ok(Math.abs(fb.stageHeight / fb.width - 1.4) < 0.02, 'full-body aspect ' + pct);
+  const perch = g.windowSize('M', { scale: pct / 100, fullBody: false, bubbleHeight: 232 });
+  assert.ok(perch.stageHeight < fb.stageHeight, 'perch stage shorter ' + pct);
+  assert.ok(perch.width === fb.width, 'width scale-driven only ' + pct);
 }
+// Renderer contract: no legs element / legs CSS / legs init payload.
+const fs = require('fs');
+const path = require('path');
+const root = path.join(__dirname, '..');
+const html = fs.readFileSync(path.join(root, 'renderer', 'index.html'), 'utf8');
+const css = fs.readFileSync(path.join(root, 'renderer', 'styles.css'), 'utf8');
+const rend = fs.readFileSync(path.join(root, 'renderer', 'renderer.js'), 'utf8');
+const main = fs.readFileSync(path.join(root, 'main.js'), 'utf8');
+assert.ok(!html.includes('id="legs"'), 'no legs element in index.html');
+assert.ok(!/#legs\b/.test(css), 'no #legs CSS rules');
+assert.ok(!rend.includes("init.legsDataUrl"), 'renderer does not consume legsDataUrl');
+assert.ok(!main.includes('legsDataUrl'), 'main does not send legsDataUrl');
+assert.ok(rend.includes('WAIST_UP_STATES'), 'genuine full-body branch present');
 console.log('geometry tests pass');

@@ -12,7 +12,7 @@ contextBridge.exposeInMainWorld('mocha', {
   contextMenu: () => ipcRenderer.send('mocha:context-menu'),
   typing: (focused, hasText) => ipcRenderer.send('mocha:typing', { focused, hasText }),
   interacted: () => ipcRenderer.send('mocha:interacted'),
-  toggleScreenAware: () => ipcRenderer.send('mocha:toggle-screen-aware'),
+  toggleBubble: () => ipcRenderer.send('mocha:toggle-bubble'),
   reportBubbleHeight: (h) => ipcRenderer.send('mocha:bubble-height', h),
   cancelVoiceSetup: () => ipcRenderer.invoke('mocha:voice-local-cancel-setup'),
   updateRestart: () => ipcRenderer.invoke('mocha:update-restart'),

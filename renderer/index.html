@@ -24,7 +24,7 @@
         <span id="unread-badge" hidden title="Unread replies">0</span>
         <span class="sparkle">✦</span>
         <button id="eye-toggle" type="button" aria-pressed="true"
-          title="Screen-aware comments: ON — click to turn off (Ctrl+Shift+E)">
+          title="Prompt bubble: SHOWN — click to hide it (her quips still pop up)">
           <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M2 12s3.5-6.5 10-6.5S22 12 22 12s-3.5 6.5-10 6.5S2 12 2 12z"/>
             <circle cx="12" cy="12" r="3"/>
@@ -78,8 +78,16 @@
       <div id="speech" hidden title="Click to dismiss"><span id="speech-text"></span><button id="speech-expand" type="button" hidden>open thread ♡</button></div>
       <div id="zzz" hidden>Z<span>z</span><span>z</span></div>
       <div id="stage-badge" hidden title="Unread replies">0</div>
-      <img id="legs" alt="" draggable="false" />
       <img id="still" alt="" draggable="false" />
+      <button id="eye-toggle-stage" type="button" aria-pressed="false"
+        title="Prompt bubble: HIDDEN — click to show it">
+        <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M2 12s3.5-6.5 10-6.5S22 12 22 12s-3.5 6.5-10 6.5S2 12 2 12z"/>
+          <circle cx="12" cy="12" r="3"/>
+          <line class="eye-slash" x1="4" y1="20" x2="20" y2="4"/>
+        </svg>
+        <span class="eye-dot"></span>
+      </button>
       <div id="dance-confetti" hidden></div>
       <div id="mechanic" hidden><span id="wrench">🔧</span><span id="sparks">✦ ✧ ✦</span></div>
       <video id="video-a" class="clip active" muted loop autoplay playsinline></video>

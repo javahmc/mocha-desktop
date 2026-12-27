@@ -211,6 +211,15 @@ function scheduleResume(delayMs) {
     if (!dragPhys.active) playState(underlyingState());
   }, delayMs || RESUME_DELAY_MS);
 }
+/* v5.5.10 — Coffee's toggle spec, no legs-layer composite in EITHER mode:
+ *  - Full-body ON  = the genuine full-body assets only (mocha-still.webp —
+ *    the same full-body still from the initial correct sighting — plus the
+ *    full-body dance clip). Waist-up state clips are NOT composited with a
+ *    legs layer; states without a genuine full-body clip show the full-body
+ *    still. Studio-assigned clips are genuine single assets and still play.
+ *  - Full-body OFF = waist-up presentation (perch stage, clips cropped
+ *    waist-up, still cropped waist-up). No legs layer either. */
+const WAIST_UP_STATES = ['idle', 'working', 'making', 'milestone', 'waking', 'sleepy', 'drag'];
 function playState(state, { force = false } = {}) {
   if (!CLIPS[state]) return;
   if (state === currentState && !force
@@ -222,8 +231,19 @@ function playState(state, { force = false } = {}) {
   const isDance = state.startsWith('dance');
   $('stage').classList.toggle('full-body', fullBodyOn);
   $('stage').classList.toggle('dance-full', isDance);
-  const legsEl = $('legs');
-  if (legsEl) legsEl.style.opacity = (fullBodyOn && !isDance && !clipAssignments[state]) ? '1' : '0';
+  if (fullBodyOn && WAIST_UP_STATES.includes(state) && !clipAssignments[state]) {
+    // Genuine full-body mode: the full-body still IS standard Mocha for
+    // states that only exist as waist-up clips. No composite, no seam.
+    videos.forEach((v) => { v.classList.remove('active'); v.pause(); });
+    stillEl.style.opacity = '1';
+    const conf0 = $('dance-confetti');
+    if (conf0) conf0.hidden = state !== 'milestone';
+    stateDot.className = state === 'working' || state === 'making'
+      ? 'working'
+      : state === 'milestone' ? 'milestone' : '';
+    stateDot.title = state;
+    return;
+  }
   const conf = $('dance-confetti');
   if (conf) conf.hidden = !isDance;
   const assigned = clipAssignments[state];
@@ -409,7 +429,17 @@ window.mocha.on('mocha:studio-assignments', (assignments) => {
 window.mocha.on('mocha:bubble', (visible) => {
   bubbleWanted = visible;
   bubbleEl.classList.toggle('hidden', !visible);
+  renderBubbleEye(visible);
   if (visible) { promptEl.focus(); window.mocha.markRead(); }
+});
+
+/* Wardrobe Wear This: swap the still (and idle presentation, which is the
+ * still in full-body mode) to the worn outfit's art immediately. Animated
+ * state clips stay Signature until a Studio render is assigned. */
+window.mocha.on('mocha:outfit', (payload) => {
+  if (!payload || !payload.stillDataUrl) return;
+  stillEl.dataset.fallback = '';
+  stillEl.src = payload.stillDataUrl;
 });
 
 window.mocha.on('mocha:size', (key) => {
@@ -645,7 +675,6 @@ document.addEventListener('contextmenu', (e) => {
     } else { stillEl.style.visibility = 'hidden'; } // never broken-image icon
   };
   stillEl.src = init.stillDataUrl || assetUrl('mocha-still.webp');
-  const legsInit = $('legs'); if (legsInit) { legsInit.onerror = () => { legsInit.style.display = 'none'; }; legsInit.src = init.legsDataUrl || assetUrl('legs.webp'); }
   if (init.layout) applyLayout(init.layout);
   if (window.ResizeObserver) {
     new ResizeObserver(() => {
@@ -654,7 +683,7 @@ document.addEventListener('contextmenu', (e) => {
       }
     }).observe(bubbleEl);
   }
-  renderEye({ on: init.screenAware !== false, pausedUntil: 0 });
+  renderBubbleEye(init.bubbleVisible !== false);
   if (init.activity) renderActivity(init.activity);
   renderUnread(init.unreadCount || 0, false);
   if (typeof init.speechBubbleSeconds === 'number') speechSeconds = init.speechBubbleSeconds;
@@ -687,6 +716,7 @@ document.addEventListener('contextmenu', (e) => {
 
 function applyLayout(layout) {
   if (!layout) return;
+  const prevFullBody = fullBodyOn;
   fullBodyOn = layout.fullBody !== false;
   if (layout.scale) { currentScale = layout.scale;
     const sl = $('size-slider'); if (sl) sl.value = Math.round(currentScale * 100); }
@@ -695,9 +725,10 @@ function applyLayout(layout) {
   }
   $('stage').classList.toggle('full-body', fullBodyOn);
   $('stage').classList.toggle('dance-full', currentState.startsWith('dance'));
-  const legsEl = $('legs');
-  if (legsEl) legsEl.style.opacity =
-    (fullBodyOn && !currentState.startsWith('dance')) ? '1' : '0';
+  // A full-body toggle flip swaps the presentation (genuine full-body vs
+  // waist-up): re-run the current state so it takes effect immediately.
+  // Plain resizes must NOT restart clips, so only on an actual flip.
+  if (currentState && prevFullBody !== fullBodyOn) playState(currentState, { force: true });
 }
 window.mocha.on('mocha:layout', applyLayout);
 /* v5.5 quick resize: corner drag, Ctrl+wheel, bubble slider.
@@ -842,26 +873,36 @@ document.addEventListener('mousedown', () => {
   if (window.mochaVoiceLocal) mochaVoiceLocal.noteInteraction();
 });
 
-/* ---------- screen-aware eye toggle ---------- */
+/* ---------- eye toggle = prompt bubble show/hide (v5.5.10) ----------
+ * Coffee's rebind: the eye icon toggles ONLY the big prompt/input bubble.
+ * The small ephemeral speech quips are untouched and always on.
+ * Screen-aware screenshots are controlled from the tray menu ONLY now.
+ * Indicator: eye open + green dot = bubble shown; eye slashed + grey dot
+ * (on the stage chip that appears while the bubble is hidden) = hidden. */
 const eyeBtn = $('eye-toggle');
+const eyeStageBtn = $('eye-toggle-stage');
 const captureCue = $('capture-cue');
-function renderEye({ on, pausedUntil }) {
-  const paused = pausedUntil && pausedUntil > Date.now();
-  eyeBtn.classList.toggle('off', !on);
-  eyeBtn.classList.toggle('paused', !!paused);
-  eyeBtn.setAttribute('aria-pressed', String(!!on));
-  eyeBtn.title = !on
-    ? 'Screen-aware comments: OFF — click to turn on (Ctrl+Shift+E)'
-    : paused
-      ? 'Screen-aware comments: PAUSED — click to turn off (Ctrl+Shift+E)'
-      : 'Screen-aware comments: ON — click to turn off (Ctrl+Shift+E)';
+function renderBubbleEye(visible) {
+  document.body.classList.toggle('bubble-hidden', !visible);
+  eyeBtn.classList.toggle('off', !visible);
+  eyeBtn.setAttribute('aria-pressed', String(!!visible));
+  eyeBtn.title = visible
+    ? 'Prompt bubble: SHOWN — click to hide it (her quips still pop up)'
+    : 'Prompt bubble: HIDDEN — click to show it';
+  if (eyeStageBtn) {
+    eyeStageBtn.classList.toggle('off', !visible);
+    eyeStageBtn.setAttribute('aria-pressed', String(!!visible));
+    eyeStageBtn.title = 'Prompt bubble: HIDDEN — click to show it';
+  }
 }
-eyeBtn.addEventListener('click', (e) => {
-  e.stopPropagation();
-  window.mocha.toggleScreenAware();
+[eyeBtn, eyeStageBtn].forEach((btn) => {
+  if (!btn) return;
+  btn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    window.mocha.toggleBubble();
+  });
+  btn.addEventListener('mousedown', (e) => e.stopPropagation());
 });
-eyeBtn.addEventListener('mousedown', (e) => e.stopPropagation());
-window.mocha.on('mocha:screen-aware', renderEye);
 window.mocha.on('mocha:capture-cue', () => {
   captureCue.hidden = false;
   captureCue.style.animation = 'none';
@@ -1112,6 +1153,7 @@ function initGremlinModule(gremlin) {
     onForegroundWindow: (cb) => window.mocha.on('mocha:foreground-window', cb),
     onPerchChange: (perched) => {
       bubbleEl.classList.toggle('hidden', perched || !bubbleWanted);
+      renderBubbleEye(!perched && bubbleWanted);
     },
     mischief: gremlin.mischief || 'normal',
     windowPerchEnabled: gremlin.windowPerch !== false,

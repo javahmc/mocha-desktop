@@ -97,6 +97,10 @@ function sceneMedia(scene) {
     // A PLACE, not a transparent party: bedroom bg + Mocha overlay clip.
     // Idle clip when no music; dance clip (BPM tier) when music plays.
     wrap.classList.add('danceroom');
+    wrap.style.position = 'relative';
+    const glow = document.createElement('div');
+    glow.className = 'danceroom-glow';
+    wrap.appendChild(glow);
     const ov = document.createElement('video');
     ov.className = 'danceroom-overlay';
     ov.muted = true; ov.loop = true; ov.playsInline = true; ov.autoplay = true;
@@ -115,12 +119,9 @@ function sceneMedia(scene) {
     const blink = document.createElement('div');
     blink.className = 'cheeks-blink';
     wrap.appendChild(blink);
-    // Eye tracking FIRST TEST (cheeks scene): pupil dots drift toward
-    // the cursor, subtle (max ~7px), blink overlay stays on top.
-    const pupils = document.createElement('div');
-    pupils.className = 'cheeks-pupils';
-    pupils.innerHTML = '<span class="pupil p-left"></span><span class="pupil p-right"></span>';
-    wrap.appendChild(pupils);
+    // Eye tracking lives in #eye-overlay (top of #stage) — see the
+    // eye-tracking section below. Dots inside this layer get painted
+    // over by the scene video / GL canvas (the v5.5.7 bug).
   }
   if (scene.video) {
     const vid = document.createElement('video');
@@ -184,12 +185,18 @@ function showScene(idx, announce = true) {
 
 function pickWeighted() {
   const night = isNight();
+  const curFile = SCENES[currentIdx] && SCENES[currentIdx].file;
   const pool = [];
   SCENES.forEach((s, i) => {
     if (i === currentIdx) return;
+    // v5.5.10: bedroom and danceroom share the same background file —
+    // alternating between them read as "the same scene twice". Never
+    // follow a scene with another scene using the identical art file.
+    if (curFile && s.file === curFile) return;
     const w = night ? s.night : s.day;
     for (let k = 0; k < w; k++) pool.push(i);
   });
+  if (!pool.length) return (currentIdx + 1) % SCENES.length;
   return pool[Math.floor(Math.random() * pool.length)];
 }
 
@@ -474,15 +481,51 @@ function danceRoomOnMusic(e) {
   if (ov.paused) { const pr = ov.play(); if (pr && pr.catch) pr.catch(() => {}); }
 }
 
-/* ---------- eye tracking (cheeks first test) ---------- */
+/* ---------- eye tracking (cheeks) — v5.5.10 rebuild ----------
+ * v5.5.7 put the pupil dots inside the scene layer BEFORE the scene
+ * <video> element, so the video painted over them (classic mode); in GL
+ * mode the wallpaper canvas covered the whole DOM layer. The dots now
+ * live in #eye-overlay (last child of #stage, z-index 30, above both)
+ * and are positioned in px with object-fit:cover math for the
+ * 2560x1440 hero art: anchors are dot CENTERS in art space, drift is
+ * ~0.55% of the displayed art size toward the cursor. */
 let eyeTarget = { x: 0, y: 0 };
 document.addEventListener('mousemove', (e) => {
   eyeTarget.x = (e.clientX / Math.max(1, window.innerWidth) - 0.5) * 2;
   eyeTarget.y = (e.clientY / Math.max(1, window.innerHeight) - 0.5) * 2;
 });
+const PUPIL_ANCHORS = [{ x: 0.518, y: 0.293 }, { x: 0.624, y: 0.318 }];
+const ART_W = 2560, ART_H = 1440;
+function coverBox() {
+  // Classic mode: layers are inset:-3% (a 106% box at -3% offset) and the
+  // art cover-fills them. GL mode: the canvas fills the viewport and
+  // cover-fits the art itself.
+  const gl = !!document.querySelector('#stage.mwgl-active');
+  const bw = gl ? window.innerWidth : window.innerWidth * 1.06;
+  const bh = gl ? window.innerHeight : window.innerHeight * 1.06;
+  const ox = gl ? 0 : -window.innerWidth * 0.03;
+  const oy = gl ? 0 : -window.innerHeight * 0.03;
+  const s = Math.max(bw / ART_W, bh / ART_H);
+  const dw = ART_W * s, dh = ART_H * s;
+  return { x: ox + (bw - dw) / 2, y: oy + (bh - dh) / 2, w: dw, h: dh };
+}
 setInterval(() => {
-  document.querySelectorAll('.layer.visible .cheeks-pupils').forEach((el) => {
-    el.style.transform = `translate(${(eyeTarget.x * 7).toFixed(1)}px, ${(eyeTarget.y * 5).toFixed(1)}px)`;
+  const overlay = $('eye-overlay');
+  if (!overlay) return;
+  const scene = SCENES[currentIdx];
+  const on = !!scene && scene.id === 'cheeks';
+  overlay.style.display = on ? 'block' : 'none';
+  if (!on) return;
+  const box = coverBox();
+  const dots = overlay.querySelectorAll('.pupil');
+  const dx = eyeTarget.x * box.w * 0.0055;
+  const dy = eyeTarget.y * box.h * 0.0055;
+  PUPIL_ANCHORS.forEach((p, i) => {
+    const d = dots[i];
+    if (!d) return;
+    d.style.left = (box.x + p.x * box.w + dx).toFixed(1) + 'px';
+    d.style.top = (box.y + p.y * box.h + dy).toFixed(1) + 'px';
+    d.style.width = (box.w * 0.032).toFixed(1) + 'px';
   });
 }, 50);
 

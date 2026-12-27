@@ -6,13 +6,19 @@
  * ---------------------------------------------------------------------------
  * Every outfit is UNLOCKED from the start — no drops, no unlock grind,
  * no FOMO mechanics. Coffee picks one, it persists as config.desktopOutfit,
- * and Mocha drops a quip. HONEST LIMIT (also stated in the wardrobe UI):
- * picking an outfit does NOT swap the desktop pet's art by itself. The
- * floating pet plays whatever clip the Animation Studio has assigned per
- * animation state; the desktop art only changes when a matching Studio
- * render exists and is assigned to a state. The wardrobe records the
- * chosen look (and the chat/ambient wardrobe rotation can read it), it
- * does not fake a render that does not exist.
+ * and Mocha drops a quip.
+ *
+ * v5.5.10 behavior (Coffee's rules):
+ *  - Wear This DOES something: main swaps the pet's still (and her idle
+ *    presentation, which is the still in full-body mode) to the outfit's
+ *    art immediately via the onWear hook. Animated state clips stay
+ *    Signature until a matching Studio render is assigned.
+ *  - An outfit only counts as wearable with a DANCE clip attached —
+ *    dance is the core feature; a fit without a dance is incomplete.
+ *    Outfits without one are marked needsDance ("Needs dance render")
+ *    and Wear This refuses them until a dance exists (built-in for
+ *    Signature; an outfit dance render or Studio assignment dance@<id>
+ *    for the rest). Main injects the hasDance check.
  *
  * No electron require — ipcMain/getConfig/setConfig/send injected, so the
  * catalog + wear logic are unit-testable headlessly.
@@ -116,25 +122,36 @@ function normalizeOutfitId(id) {
 /* Wear an outfit: validates, persists via injected setConfig
  * (config.desktopOutfit), returns { ok, outfit, quip }. The quip is sent
  * by the caller/main so DND gating in main's send() still applies. */
+function outfitNeedsDance(outfit, hasDance) {
+  if (typeof hasDance !== 'function') return false; // no checker injected: don't gate
+  try { return !hasDance(outfit.id); } catch (_) { return false; }
+}
+
 function wearOutfit(id, deps) {
   const d = deps || {};
   const outfit = getOutfit(id);
   if (!outfit) return { ok: false, error: 'Unknown outfit: ' + String(id || '') };
+  if (outfitNeedsDance(outfit, d.hasDance)) {
+    return { ok: false, needsDance: true,
+      error: outfit.name + ' needs a dance render first — a fit without a dance is incomplete. '
+        + 'Queue one in the Animation Studio, then wear it.' };
+  }
   if (typeof d.setConfig === 'function') d.setConfig({ desktopOutfit: outfit.id });
   return { ok: true, outfit, quip: outfit.quip };
 }
 
-function wardrobeState(getConfig, assignments) {
+function wardrobeState(getConfig, assignments, hasDance) {
   const cfg = (typeof getConfig === 'function' ? getConfig() : {}) || {};
   return {
     current: normalizeOutfitId(cfg.desktopOutfit),
-    outfits: OUTFITS,
+    outfits: OUTFITS.map((o) => ({ ...o, needsDance: outfitNeedsDance(o, hasDance) })),
     allUnlocked: true,
-    // Honest art note, rendered verbatim-ish in the UI.
-    artNote: 'Picking an outfit saves your choice (config.desktopOutfit) and '
-      + 'Mocha reacts — but the floating pet\'s art does NOT swap on its own. '
-      + 'Her desktop clips change only when a matching Animation Studio '
-      + 'render is assigned to an animation state.',
+    // Honest behavior note, rendered verbatim-ish in the UI.
+    artNote: 'Wear This swaps her still + idle look to the outfit right away. '
+      + 'A fit only counts with a dance clip attached — outfits marked '
+      + 'NEEDS DANCE are waiting on a dance render (Animation Studio) and '
+      + 'can\'t be worn yet. Animated state clips stay Signature until a '
+      + 'matching Studio render is assigned.',
     studioAssignments: assignments || {},
   };
 }
@@ -148,15 +165,16 @@ function registerWardrobeIpc(ipcMain, deps) {
   const d = deps || {};
   ipcMain.handle('mocha:wardrobe-state', () =>
     wardrobeState(d.getConfig, typeof d.getAssignments === 'function'
-      ? d.getAssignments() : {}));
+      ? d.getAssignments() : {}, d.hasDance));
   ipcMain.handle('mocha:wardrobe-wear', (_e, payload) => {
-    const res = wearOutfit(payload && payload.id, { setConfig: d.setConfig });
+    const res = wearOutfit(payload && payload.id,
+      { setConfig: d.setConfig, hasDance: d.hasDance });
     if (res.ok && typeof d.say === 'function') d.say(res.quip);
     if (res.ok && typeof d.onWear === 'function') d.onWear(res.outfit);
     return res.ok
       ? { ok: true, outfit: res.outfit, quip: res.quip,
           current: res.outfit.id }
-      : { ok: false, error: res.error };
+      : { ok: false, error: res.error, needsDance: !!res.needsDance };
   });
   ipcMain.handle('mocha:wardrobe-open', () => {
     if (typeof d.openWindow === 'function') d.openWindow();
@@ -166,6 +184,6 @@ function registerWardrobeIpc(ipcMain, deps) {
 
 module.exports = {
   OUTFITS, DEFAULT_OUTFIT_ID,
-  getOutfit, normalizeOutfitId, wearOutfit, wardrobeState,
+  getOutfit, normalizeOutfitId, wearOutfit, wardrobeState, outfitNeedsDance,
   registerWardrobeIpc,
 };

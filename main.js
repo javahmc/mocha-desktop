@@ -429,6 +429,34 @@ function assetDataUrl(file, mime) {
   }
   return null;
 }
+function assetExists(file) {
+  for (const base of [assetsDir(), path.join(__dirname, 'assets')]) {
+    try { if (fs.statSync(path.join(base, file)).size > 0) return true; } catch (_) {}
+  }
+  return false;
+}
+/* Wardrobe (v5.5.10): per-outfit still art ships in assets/outfits/<id>.webp
+ * (matted from the Wardrobe space art). Signature's still is the genuine
+ * full-body mocha-still.webp. An outfit only counts as wearable with a
+ * DANCE clip: built-in dance.webm for Signature, an outfit dance render
+ * (assets/outfits/<id>-dance.webm) or a Studio assignment dance@<id>. */
+function outfitStillDataUrl(id) {
+  const oid = wardrobeCatalog.normalizeOutfitId(id);
+  if (oid === wardrobeCatalog.DEFAULT_OUTFIT_ID) {
+    return assetDataUrl('mocha-still.webp', 'image/webp');
+  }
+  return assetDataUrl(path.join('outfits', oid + '.webp'), 'image/webp');
+}
+function outfitHasDance(id) {
+  const oid = wardrobeCatalog.normalizeOutfitId(id);
+  if (oid === wardrobeCatalog.DEFAULT_OUTFIT_ID) return true; // built-in dance.webm
+  if (assetExists(path.join('outfits', oid + '-dance.webm'))) return true;
+  try {
+    const a = animationStudio.assignments();
+    if (a && a['dance@' + oid]) return true;
+  } catch (_) {}
+  return false;
+}
 
 /* ---------- config / state / pending persistence ---------- */
 function writeJsonSync(file, obj) {
@@ -1404,7 +1432,7 @@ function buildMenu() {
       })),
     },
     {
-      label: 'Screen-aware comments (sends screenshots to Mocha)  [Ctrl+Shift+E]',
+      label: 'Screen-aware comments (sends screenshots to Mocha)',
       type: 'checkbox',
       checked: !!config.screenAware,
       click: () => toggleScreenAware(),
@@ -3213,6 +3241,15 @@ wardrobeCatalog.registerWardrobeIpc(ipcMain, {
   say: (text) => send('mocha:quip', text),
   openWindow: openWardrobe,
   getAssignments: () => { try { return animationStudio.assignments(); } catch (_) { return {}; } },
+  hasDance: (id) => outfitHasDance(id),
+  onWear: (outfit) => {
+    // Wear This must DO something: swap the pet's still (and idle
+    // presentation in full-body mode) to the outfit's art right now.
+    send('mocha:outfit', {
+      id: outfit.id,
+      stillDataUrl: outfitStillDataUrl(outfit.id),
+    });
+  },
 });
 dreamsModule.registerDreamsIpc(ipcMain, dreamStore);
 
@@ -3638,8 +3675,9 @@ function stopWallpaperCursorPoll() {
 ipcMain.handle('mocha:init', () => ({
   assetsDir: assetsDir(),
   assetCheck: assetSelfCheck(),
-  stillDataUrl: assetDataUrl('mocha-still.webp', 'image/webp'),
-  legsDataUrl: assetDataUrl('legs.webp', 'image/webp'),
+  stillDataUrl: outfitStillDataUrl(config.desktopOutfit)
+    || assetDataUrl('mocha-still.webp', 'image/webp'),
+  outfitId: wardrobeCatalog.normalizeOutfitId(config.desktopOutfit),
   size: state.size,
   bubbleVisible: state.bubbleVisible,
   layout: { fullBody: config.fullBody !== false, scale: state.scale, stageHeight: petWindowSize().stageHeight },
@@ -3723,7 +3761,7 @@ ipcMain.handle('mocha:send-prompt', async (_e, payload) => {
 ipcMain.on('mocha:read', () => markAllRead());
 
 ipcMain.on('mocha:open-muse', openMuse);
-ipcMain.on('mocha:toggle-screen-aware', () => toggleScreenAware());
+ipcMain.on('mocha:toggle-bubble', () => toggleBubble());
 ipcMain.on('mocha:quit', quitApp);
 ipcMain.on('mocha:drag', (_e, delta) => {
   behavior.lastInteractionAt = Date.now();
@@ -4042,7 +4080,8 @@ if (!gotLock) {
     updateTrayBadge();
     globalShortcut.register('CommandOrControl+Shift+M', toggleBubble);
     globalShortcut.register('CommandOrControl+Shift+N', toggleClickThrough);
-    globalShortcut.register('CommandOrControl+Shift+E', () => toggleScreenAware());
+    // v5.5.10: screen-aware is tray-menu ONLY (eye icon now toggles the
+    // prompt bubble) — no Ctrl+Shift+E shortcut anymore.
     globalShortcut.register('CommandOrControl+Shift+A', toggleAmbient);
     globalShortcut.register('CommandOrControl+Shift+D', () => { showPet(); sendRaw('mocha:force-dance'); });
     globalShortcut.register('CommandOrControl+Shift+T', () => { showPet(); gremlinCommand('cursor-toy'); });
@@ -4091,7 +4130,7 @@ if (!gotLock) {
  * display geometry). Sitting on other apps' window edges needs native
  * window enumeration — deferred to v2.
  * Screen-aware comments: Coffee consented 2026-12-26 to default ON
- * with easy toggles (bubble eye, tray, Ctrl+Shift+E). When off or
+ * with an easy toggle (tray menu only since v5.5.10). When off or
  * paused, desktopCapturer is never touched.
  */
 const behavior = {
@@ -4399,7 +4438,7 @@ function toggleScreenAware() {
   scheduleScreenAware();
   broadcastScreenAware();
   send('mocha:status', config.screenAware
-    ? 'Screen-aware comments ON: every ~15 min I peek (you will see the eye cue) and comment. Eye button, tray, or Ctrl+Shift+E turns it off.'
+    ? 'Screen-aware comments ON: every ~15 min I peek (you will see the peek cue) and comment. Tray menu turns it off — it lives there only now.'
     : 'Screen-aware comments OFF. No screenshots, ever, while this is off.');
   refreshTrayMenu();
 }

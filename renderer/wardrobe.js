@@ -55,14 +55,16 @@
         '<div class="meta"><span class="name">' + esc(o.name) + '</span>'
         + (o.isNew ? '<span class="badge new">NEW ✦</span>' : '')
         + (o.id === currentId ? '<span class="badge wearing-badge">WEARING</span>' : '')
+        + (o.needsDance ? '<span class="badge needs-dance">NEEDS DANCE 🎬</span>' : '')
         + '<div class="desc">' + esc(o.desc) + '</div>'
         + '<div class="palette">' + esc(o.palette) + '</div>'
         + '<div class="swatches">' + swatches + '</div>'
         + '<div style="margin-top:6px">' + tags + '</div></div>';
       var btn = document.createElement('button');
       btn.type = 'button';
-      btn.textContent = o.id === currentId ? 'Wearing ✓' : 'Wear This';
-      btn.disabled = o.id === currentId;
+      btn.textContent = o.id === currentId ? 'Wearing ✓'
+        : o.needsDance ? 'Needs dance render' : 'Wear This';
+      btn.disabled = o.id === currentId || !!o.needsDance;
       btn.addEventListener('click', function () { wear(o, btn); });
       el.appendChild(btn);
       box.appendChild(el);
@@ -79,9 +81,9 @@
         return;
       }
       status.innerHTML = '<span class="ok">Wearing ' + esc(outfit.name)
-        + ' ✓</span> — saved as config.desktopOutfit. Mocha said: “'
-        + esc(res.quip || '') + '”<br><span class="fine">Reminder: the pet\'s '
-        + 'art swaps only when a matching Studio render is assigned.</span>';
+        + ' ✓</span> — her still + idle look just swapped to it. Mocha said: “'
+        + esc(res.quip || '') + '”<br><span class="fine">Animated state clips '
+        + 'stay Signature until a matching Studio render is assigned.</span>';
       return call('wardrobeState').then(renderOutfits);
     }).catch(function (err) {
       status.innerHTML = '<span class="err">' + esc(err.message) + '</span>';

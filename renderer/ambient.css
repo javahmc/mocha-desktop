@@ -137,25 +137,44 @@ body.show-cursor { cursor: default; }
 /* Cheeks/glass procedural life + sleep sequence */
 .cheeks-fx > img, .cheeks-fx > video { animation: cheeks-breathe 6s ease-in-out infinite; }
 @keyframes cheeks-breathe { 0%,100% { transform: scale(1) translateY(0); } 50% { transform: scale(1.015) translateY(-4px); } }
-.cheeks-smudge { position:absolute; inset:0; pointer-events:none;
+.cheeks-smudge { position:absolute; inset:0; pointer-events:none; z-index:3;
   background: radial-gradient(ellipse 45% 35% at 30% 60%, rgba(255,255,255,.10), transparent 70%);
   animation: cheeks-smudge-drift 26s ease-in-out infinite alternate; }
 @keyframes cheeks-smudge-drift { from { transform: translate(-3%, 1%) scale(1); opacity:.5; } to { transform: translate(4%, -2%) scale(1.15); opacity:.9; } }
-.cheeks-blink { position:absolute; left:0; right:0; top:34%; height:9%; pointer-events:none;
+.cheeks-blink { position:absolute; left:0; right:0; top:34%; height:9%; pointer-events:none; z-index:4;
   background: linear-gradient(180deg, transparent, rgba(40,16,28,.55) 45%, rgba(40,16,28,.55) 55%, transparent);
   opacity:0; animation: cheeks-blink 5.2s ease-in-out infinite; }
 @keyframes cheeks-blink { 0%, 92%, 100% { opacity:0; } 94%, 96% { opacity:.85; } }
 body.sleep-sequence-on .layer { filter: brightness(.55) saturate(.85); transition: filter 3s ease; }
 
-/* Dance Room: a place — bg scene + centered overlay dancer */
-.danceroom-overlay { position:absolute; left:50%; bottom:0; transform:translateX(-50%);
-  height:82%; width:auto; pointer-events:none; }
+/* Dance Room: a place — bg scene + centered overlay dancer.
+ * v5.5.10 fix: the v5.5.8 rule lost to `.layer` (inset:-3% left a
+ * right:-3% anchor, so the box ran from 50% to 103% of the stage) and to
+ * `.layer video` (cover-cropped the square clip) — the dancer rendered
+ * gigantic and cropped off the right edge, exactly as screenshotted.
+ * These selectors out-specify both; the pink glow doubles as fringe
+ * camouflage on the dancer's matte edges. */
+.layer video.danceroom-overlay { position:absolute; left:50%; right:auto; top:auto; bottom:3%;
+  height:74%; width:auto; max-width:46%;
+  object-fit:contain; animation:none;
+  transform:translateX(-50%); pointer-events:none;
+  filter: drop-shadow(0 0 36px rgba(244,114,182,.40))
+          drop-shadow(0 10px 24px rgba(0,0,0,.45)); }
+/* A soft rug of light under her feet so Dance Room reads as its own
+ * scene, not the bedroom scene on repeat. */
+.danceroom-glow { position:absolute; left:50%; bottom:0; z-index:1;
+  width:60%; height:26%; transform:translateX(-50%);
+  background: radial-gradient(ellipse at 50% 100%,
+    rgba(244,114,182,.34), rgba(167,139,250,.14) 55%, transparent 72%);
+  pointer-events:none; }
 
-/* Eye tracking (cheeks): pupil dots over the art, positions approximate
-   for the locked hero art; drift is driven from ambient.js mousemove. */
-.cheeks-pupils { position:absolute; inset:0; pointer-events:none; transition:transform .12s ease-out; }
-.cheeks-pupils .pupil { position:absolute; width:3.2%; aspect-ratio:1; border-radius:50%;
+/* Eye tracking (cheeks) — v5.5.10: pupils live in #eye-overlay, the LAST
+ * child of #stage with a real z-index. The v5.5.7 dots were appended
+ * inside the scene layer BEFORE the scene <video>, which painted over
+ * them; in GL mode the wallpaper canvas covered them too. Positions are
+ * set from ambient.js in px using cover-fit math for the 2560x1440 hero
+ * art, so they track on any screen size. */
+#eye-overlay { position:absolute; inset:0; pointer-events:none; z-index:30; display:none; }
+#eye-overlay .pupil { position:absolute; width:3.2%; aspect-ratio:1; border-radius:50%;
   background: radial-gradient(circle at 42% 38%, #fff 0 12%, #2a121e 30% 70%, #12060d 100%);
-  opacity:.85; }
-.cheeks-pupils .p-left { left:50.2%; top:27.5%; }
-.cheeks-pupils .p-right { left:60.8%; top:30%; }
+  opacity:.85; transform: translate(-50%,-50%); }

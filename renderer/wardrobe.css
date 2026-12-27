@@ -60,6 +60,7 @@ button:disabled { opacity: .55; cursor: default; }
 }
 .badge.new { background: #8b5cf6; }
 .badge.wearing-badge { background: #1c7a45; }
+.badge.needs-dance { background: #b45309; }
 .tag {
   font-size: 11px; padding: 1px 7px; border-radius: 999px;
   background: #f6dce9; color: #7a3a5c; margin-right: 4px;
