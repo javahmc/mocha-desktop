@@ -3,9 +3,8 @@
  * Mocha Weather Window — renderer/weather-window.js (+ weather-window.css)
  * ---------------------------------------------------------------------------
  * window.MochaWeather: Orlando weather as a living window overlay.
- * Rain streaks down the glass, a fog patch blooms in the corner and an
- * invisible finger draws a heart in it, storms breathe a soft lightning
- * glow, golden hour warms the whole frame, clear nights twinkle.
+ * Rain streaks down the glass, storms breathe a soft lightning glow,
+ * golden hour warms the whole frame, clear nights twinkle.
  *
  * Data: Open-Meteo public API (no key, no GPS — fixed Orlando coordinates,
  * Coffee's PC is plugged in at home). Cached in localStorage; fetched at
@@ -28,7 +27,7 @@
  * sunrise/sunset even between hourly fetches.
  *
  * Manners: pauses when the document is hidden, honors
- * prefers-reduced-motion (static droplets/stars/heart, no lightning),
+ * prefers-reduced-motion (static droplets/stars, no lightning),
  * lightning is a rare low-intensity glow — never a strobe.
  */
 
@@ -79,24 +78,20 @@
     onWeather: null,
     container: null,
     root: null, canvas: null, ctx2d: null,
-    goldenEl: null, lightningEl: null, fogEl: null, heartEl: null,
+    goldenEl: null, lightningEl: null,
     tempEl: null,
     data: null,          // { ts, code, tempC, isDay, precip, sunrise, sunset }
     context: null,       // last published getContext() shape
     drops: [], stars: [], flakes: [],
     raf: null, lastFrameAt: 0,
     refreshTimer: null, tickTimer: null,
-    heartTimer: null, lightningTimer: null,
+    lightningTimer: null,
     reducedMotion: false,
     fetching: false,
     w: 0, h: 0, dpr: 1,
   };
 
   /* ---------------- DOM ---------------- */
-
-  const HEART_PATH = 'M50 84 C20 60 8 42 8 27 C8 13 18 5 30 5 '
-    + 'C40 5 47 11 50 19 C53 11 60 5 70 5 C82 5 92 13 92 27 '
-    + 'C92 42 80 60 50 84 Z';
 
   function buildDom(container) {
     if (getComputedStyle(container).position === 'static') {
@@ -109,10 +104,6 @@
       '<div class="mw-golden"></div>'
       + '<canvas class="mw-canvas"></canvas>'
       + '<div class="mw-lightning"></div>'
-      + '<div class="mw-fog">'
-      +   '<svg class="mw-heart" viewBox="0 0 100 92" fill="none">'
-      +     '<path pathLength="100" d="' + HEART_PATH + '"/></svg>'
-      + '</div>'
       + '<div class="mw-temp" hidden></div>';
     container.appendChild(root);
 
@@ -121,8 +112,6 @@
     state.ctx2d = state.canvas.getContext('2d');
     state.goldenEl = root.querySelector('.mw-golden');
     state.lightningEl = root.querySelector('.mw-lightning');
-    state.fogEl = root.querySelector('.mw-fog');
-    state.heartEl = root.querySelector('.mw-heart');
     state.tempEl = root.querySelector('.mw-temp');
     resize();
   }
@@ -264,11 +253,6 @@
     return ctx.condition === 'rain' || ctx.condition === 'drizzle'
       || ctx.condition === 'storm';
   }
-  function wantsFog(ctx) {
-    // Real fog, or condensation on the glass while it rains — that's when
-    // the heart shows up. Cute is the point.
-    return ctx.condition === 'fog' || wantsRain(ctx);
-  }
   function wantsStars(ctx) {
     return !ctx.isDay
       && (ctx.condition === 'clear' || ctx.condition === 'partly-cloudy');
@@ -280,9 +264,6 @@
     const g = goldenState(Date.now());
     state.goldenEl.style.opacity = g.golden
       ? String(0.25 + 0.55 * g.strength) : '0';
-    state.fogEl.classList.toggle('mw-on', wantsFog(ctx));
-    if (wantsFog(ctx)) scheduleHeart();
-    else { clearTimeout(state.heartTimer); state.heartTimer = null; }
 
     if (ctx.condition === 'storm' && !state.reducedMotion) scheduleLightning();
     else {
@@ -302,24 +283,6 @@
 
     if (state.reducedMotion) drawStaticFrame();
     else ensureLoop();
-  }
-
-  /* The invisible finger: every so often, the heart draws itself in the
-   * fog, holds a moment, then melts back. CSS does the stroke animation;
-   * JS just decides when. */
-  function scheduleHeart() {
-    if (state.heartTimer) return; // already armed; the 60s tick re-calls us
-    if (!state.running || document.hidden) return;
-    const draw = () => {
-      state.heartTimer = null;
-      if (!state.fogEl.classList.contains('mw-on')) return;
-      state.heartEl.classList.remove('mw-draw');
-      void state.heartEl.getBoundingClientRect(); // restart CSS animation
-      state.heartEl.classList.add('mw-draw');
-      state.heartTimer = setTimeout(draw, 40000 + Math.random() * 50000);
-    };
-    // First heart soon after the fog blooms; then occasionally.
-    state.heartTimer = setTimeout(draw, 2500 + Math.random() * 4000);
   }
 
   /* Storm glow: rare, slow, low — a breath of light, never a strobe.
@@ -468,7 +431,7 @@
   }
 
   // Reduced motion: one still frame — droplets resting on the glass,
-  // stars fixed — then silence. No loop, no flashes, heart pre-drawn faint.
+  // stars fixed — then silence. No loop, no flashes.
   function drawStaticFrame() {
     const ctx = state.context;
     if (!ctx || !state.ctx2d) return;
@@ -481,7 +444,6 @@
       }
     }
     draw(0, 1.7);
-    state.heartEl.classList.toggle('mw-static', wantsFog(ctx));
   }
 
   /* ---------------- lifecycle ---------------- */
@@ -527,7 +489,6 @@
   function stop() {
     state.running = false;
     clearTimeout(state.refreshTimer);
-    clearTimeout(state.heartTimer); state.heartTimer = null;
     clearTimeout(state.lightningTimer); state.lightningTimer = null;
     clearInterval(state.tickTimer);
     if (state.raf) cancelAnimationFrame(state.raf);
@@ -563,7 +524,6 @@
           state.raf = null;
           drawStaticFrame();
         } else {
-          state.heartEl && state.heartEl.classList.remove('mw-static');
           ensureLoop();
         }
       };
@@ -582,10 +542,9 @@
           if (document.hidden) {
             if (state.raf) cancelAnimationFrame(state.raf);
             state.raf = null;
-            clearTimeout(state.heartTimer); state.heartTimer = null;
             clearTimeout(state.lightningTimer); state.lightningTimer = null;
           } else if (state.running) {
-            publish(); // re-arm heart/lightning/loop for current sky
+            publish(); // re-arm lightning/loop for current sky
             ensureLoop();
           }
         });

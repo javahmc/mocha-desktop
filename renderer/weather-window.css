@@ -62,66 +62,6 @@
   100% { opacity: 0; }
 }
 
-/* ---- fog patch + invisible-finger heart ----
- * Bottom-right corner bloom. backdrop-filter blurs the scene behind the
- * patch like real condensation; the radial mask feathers the edge. The
- * heart is "wiped clear" through the fog: bright stroke, soft glow. */
-.mw-fog {
-  right: -6%;
-  bottom: -8%;
-  width: min(46%, 430px);
-  aspect-ratio: 1 / 0.82;
-  opacity: 0;
-  transition: opacity 3.5s ease;
-  background: radial-gradient(ellipse at 62% 62%,
-    rgba(240, 246, 255, .34), rgba(225, 235, 250, .18) 52%, transparent 74%);
-  -webkit-backdrop-filter: blur(7px) brightness(1.12);
-  backdrop-filter: blur(7px) brightness(1.12);
-  -webkit-mask-image: radial-gradient(ellipse at 62% 62%,
-    #000 34%, transparent 72%);
-  mask-image: radial-gradient(ellipse at 62% 62%,
-    #000 34%, transparent 72%);
-}
-.mw-fog.mw-on { opacity: 1; }
-
-.mw-heart {
-  position: absolute;
-  right: 17%;
-  bottom: 15%;
-  width: 34%;
-  max-width: 130px;
-  overflow: visible;
-}
-.mw-heart path {
-  stroke: rgba(255, 255, 255, .92);
-  stroke-width: 4.5;
-  stroke-linecap: round;
-  stroke-linejoin: round;
-  fill: rgba(255, 214, 235, .10);
-  stroke-dasharray: 100;
-  stroke-dashoffset: 100;
-  opacity: 0;
-  filter: drop-shadow(0 0 7px rgba(255, 190, 225, .75));
-}
-/* JS adds .mw-draw every so often: finger traces the heart (~3.2s),
- * it glows a beat, then melts back into the fog. */
-.mw-heart.mw-draw path {
-  animation: mwHeartDraw 7s ease-in-out 1 forwards;
-}
-@keyframes mwHeartDraw {
-  0%   { stroke-dashoffset: 100; opacity: 0; }
-  6%   { opacity: 1; }
-  46%  { stroke-dashoffset: 0; opacity: 1; }
-  72%  { stroke-dashoffset: 0; opacity: .92; }
-  100% { stroke-dashoffset: 0; opacity: 0; }
-}
-/* Reduced motion: heart simply rests there, faint, no drawing. */
-.mw-heart.mw-static path {
-  stroke-dashoffset: 0;
-  opacity: .55;
-  animation: none;
-}
-
 /* ---- temperature chip (°F and °C, always both — Coffee's rule) ---- */
 .mw-temp {
   left: 18px;
@@ -144,12 +84,10 @@
 
 /* Small containers (pet window): shrink the furniture, keep the mood. */
 @media (max-width: 520px) {
-  .mw-fog { width: 58%; }
   .mw-temp { left: 10px; bottom: 10px; font-size: 11.5px; padding: 5px 10px; }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .mw-golden, .mw-fog { transition: none; }
+  .mw-golden { transition: none; }
   .mw-lightning.mw-flash { animation: none; opacity: 0; }
-  .mw-heart.mw-draw path { animation: none; }
 }

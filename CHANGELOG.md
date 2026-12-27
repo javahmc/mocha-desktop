@@ -1,5 +1,9 @@
 # Changelog
 
+## v6.1.9 — Fog patch removed
+
+- **Weather fog/condensation patch removed (Coffee's call: "Remove the fog"):** the soft white haze that bloomed at the pet window's bottom-right corner in foggy or rainy weather — the weather layer's `.mw-fog` condensation patch, with the little heart that used to draw itself in it — is gone. The element, its styles, and its activation logic are removed from the weather window entirely, so it never renders in any weather. Everything else in the weather layer is untouched: rain streaks on the glass, the golden-hour tint, storm lightning, stars/snow, and the temperature chip behave exactly as before.
+
 ## v6.1.8 — The glow dies, and Windows loses its panel
 
 - **Dance halo removed entirely (Coffee's call: "kill the glow for good"):** v6.1.7 gated the pink/lavender dance halo to true music dancing and toned it down, but on Coffee's dark windows it still read as a pink fog disc behind her. Toning it down was the wrong call — the halo is now deleted outright: the `::after` disc, its reduced-motion rule and its per-tier variants are out of music.css, and the `.mocha-halo` class toggling is out of music.js. Nothing paints behind or around her in any state. Per-tier dance *motion* is untouched (it was always scaled in music.js, never in the halo CSS).
