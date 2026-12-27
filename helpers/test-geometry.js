@@ -27,7 +27,7 @@ for (const sc of [0.7, 0.82, 1, 1.24, 1.5, 1.6]) {
   assert.ok(Math.abs(w.stageHeight / w.width - 1.4) < 0.02, 'aspect locked ' + sc);
   assert.ok(w.height <= 1080, 'fits 1080 scale ' + sc);
 }
-assert.strictEqual(g.clampScale(9), 2.1); // v6.1.0: MAX_SCALE raised (XXL/XXXL presets)
+assert.strictEqual(g.clampScale(9), 1.6); // MAX_SCALE ceiling (v6.1.2: super sizes reverted)
 assert.strictEqual(g.clampScale(0.1), 0.7);
 // v5.5.10: the legs-layer composite is GONE (Coffee's toggle spec — no
 // composite in either mode). What must hold instead: full-body mode uses
