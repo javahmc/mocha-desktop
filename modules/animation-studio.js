@@ -1148,9 +1148,11 @@ function createAnimationStudio(opts) {
     // Wan renders on a 10GB-VRAM card legitimately run long (the 14B
     // model + text encoder exceed VRAM, so Comfy offloads to RAM) — a
     // healthy full-quality Wan job was killed at the old 30-min cap.
-    // Wan jobs get a 120-minute floor; LTX keeps the estimate leash.
+    // Wan jobs get a 120-minute floor. v6.1.7: LTX jobs get a
+    // 60-minute floor too — a healthy LTX job (verified alive in
+    // Comfy's queue) was killed at its 13-minute estimate leash.
     const timeoutMs = job.backend === 'ltx'
-      ? Math.max(estMs * 3, estMs + 10 * 60 * 1000)
+      ? Math.max(estMs * 3, estMs + 10 * 60 * 1000, 60 * 60 * 1000)
       : Math.max(estMs * 3, estMs + 10 * 60 * 1000, 120 * 60 * 1000);
     try {
       const referenceFilename = await uploadReference(job);

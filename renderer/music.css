@@ -27,11 +27,15 @@
 }
 
 /* Soft pink/lavender halo behind her that pulses with --dance-glow.
-   Sits under the clips (z-index 0/1 in styles.css) and never eats clicks. */
-.mocha-music-host.mocha-dancing::after {
+   Sits under the clips (z-index 0/1 in styles.css) and never eats clicks.
+   v6.1.7 — gated behind .mocha-halo, which music.js only sets during TRUE
+   music dancing (the non-music "sound sway" path no longer lights it),
+   peak opacity cut 0.9 → 0.45 and the inset tightened so it hugs her
+   instead of washing the whole stage rectangle. */
+.mocha-music-host.mocha-dancing.mocha-halo::after {
   content: '';
   position: absolute;
-  inset: 12% 6% 2% 6%;
+  inset: 20% 14% 6% 14%;
   z-index: 0;
   border-radius: 50%;
   pointer-events: none;
@@ -41,7 +45,7 @@
       rgba(196, 181, 253, 0.38) 42%,
       rgba(147, 197, 253, 0.16) 66%,
       rgba(147, 197, 253, 0) 78%);
-  opacity: calc(var(--dance-glow) * 0.9);
+  opacity: calc(var(--dance-glow) * 0.45);
   transform: scale(calc(1 + var(--dance-glow) * 0.07));
 }
 
@@ -202,8 +206,8 @@
    confetti travel so nothing strobes for motion-sensitive setups. */
 
 @media (prefers-reduced-motion: reduce) {
-  .mocha-music-host.mocha-dancing::after {
-    opacity: 0.25;
+  .mocha-music-host.mocha-dancing.mocha-halo::after {
+    opacity: 0.12;
     transform: none;
   }
 
@@ -220,11 +224,11 @@
 /* v5.4 BPM tier CSS variants (until Studio renders replace slow/fast):
  * slow = wider lazy glow, fast = tighter hotter halo. Motion amplitude
  * itself is scaled per-tier in music.js renderDance. */
-.mocha-music-host.dance-tier-slow.mocha-dancing::after {
-  inset: 8% 2% 0 2%;
+.mocha-music-host.dance-tier-slow.mocha-dancing.mocha-halo::after {
+  inset: 16% 10% 4% 10%;
   filter: hue-rotate(-12deg);
 }
-.mocha-music-host.dance-tier-fast.mocha-dancing::after {
-  inset: 16% 10% 4% 10%;
+.mocha-music-host.dance-tier-fast.mocha-dancing.mocha-halo::after {
+  inset: 24% 18% 8% 18%;
   filter: saturate(1.5) hue-rotate(10deg);
 }

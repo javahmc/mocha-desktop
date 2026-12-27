@@ -212,14 +212,14 @@ button:active { transform: scale(.95); }
 #stage.dance-full #dance-cycle { height: 100%; object-position: bottom center; }
 #dance-confetti {
   position: absolute; inset: 0; z-index: 2; pointer-events: none;
-  /* v5.5.11 — Coffee: the polka-dot/confetti-dot background is too much
-   * ("you're fine, but..."). Default is now a soft plain gradient wash;
+  /* v5.5.11 — Coffee: the polka-dot/confetti-dot background is too much;
    * the classic falling dots live behind the tray "Confetti dots"
-   * toggle (config confettiDots, default OFF → #stage.dots-on). */
-  background:
-    radial-gradient(ellipse 80% 60% at 50% 68%, rgba(249, 168, 212, .20), transparent 70%),
-    radial-gradient(ellipse 65% 50% at 50% 30%, rgba(196, 181, 253, .14), transparent 70%);
-  opacity: .8;
+   * toggle (config confettiDots, default OFF → #stage.dots-on).
+   * v6.1.7 — the v5.5.11 "soft plain gradient wash" default painted a
+   * frame-sized pink/lavender rectangle over the whole stage for the
+   * entire duration of every dance. Default is now NO background;
+   * only the opt-in dots pattern paints anything. */
+  background: none;
 }
 #stage.dots-on #dance-confetti {
   background-image:

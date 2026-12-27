@@ -207,8 +207,8 @@ ok(/applyConfettiDots\(init\.confettiDots === true\)/.test(rsrc), 'renderer appl
 ok(/#stage\.dots-on #dance-confetti/.test(styles), 'dot pattern only under .dots-on');
 const baseConfetti = styles.slice(styles.indexOf('#dance-confetti {'),
   styles.indexOf('#stage.dots-on #dance-confetti'));
-ok(!/radial-gradient\(circle/.test(baseConfetti) && /radial-gradient\(ellipse/.test(baseConfetti),
-  'default backdrop is a soft gradient, no dot pattern');
+ok(!/radial-gradient/.test(baseConfetti) && /background: none/.test(baseConfetti),
+  'default backdrop is NONE (v6.1.7: the soft gradient wash painted a pink box over the stage)');
 
 /* ---------------- walk cycle (static) ---------------- */
 console.log('walk cycle (static)');
