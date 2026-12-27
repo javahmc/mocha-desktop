@@ -887,14 +887,16 @@ function createVoiceLab(opts) {
         if (res.ok) done++; else failed++;
         pregenerateProgress = { active: true,
           pct: Math.round(((done + failed) / Math.max(1, clean.length)) * 100),
-          label: `Pre-caching voice lines… ${done + failed}/${clean.length}`,
+          // Coffee's format: a live "X / Y lines cached" count.
+          label: `Pre-caching voice lines — ${done} / ${clean.length} lines cached`,
           done, failed, total: clean.length, finishedAt: 0 };
         reportProgress({ phase: 'pregenerate',
           pct: pregenerateProgress.pct,
           label: pregenerateProgress.label });
       }
       pregenerateProgress = { active: false, pct: 100,
-        label: `Voice lines ready — ${done} cached${failed ? `, ${failed} failed` : ''}`,
+        label: `Pre-cache done — ${done} / ${clean.length} lines cached`
+          + (failed ? ` (${failed} failed)` : ''),
         done, failed, total: clean.length, finishedAt: Date.now() };
       labLog('pregenerate: done — ' + done + ' cached, ' + failed + ' failed');
       reportProgress({ phase: 'done', pct: 100,
