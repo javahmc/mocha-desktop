@@ -20,6 +20,8 @@ ok('underlying state prefers working when pending', /if \(pendingCount > 0\) ret
 ok('resume scheduled after burst', /function burst[\s\S]{0,300}scheduleResume/.test(src));
 ok('resume scheduled after drag', /scheduleResume\(RESUME_DELAY_MS\); \/\/ back to working/.test(src));
 ok('activity poll respects override/dance/drag', /Date\.now\(\) > overrideUntil && !musicDancing && !dragPhys\.active/.test(src));
-ok('dance stop resumes underlying', /musicDancing = false; playState\(underlyingState\(\)\)/.test(src));
+ok('dance stop arms graceful exit (v6.1.0)', /onDanceStop: \(\) => \{ musicDancing = false; beginGracefulDanceExit\(\); \}/.test(src));
+ok('graceful exit finishes into underlying state', /function finishGracefulDanceExit\(\)[\s\S]{0,500}playState\(underlyingState\(\)\)/.test(src));
+ok('graceful exit hard cap present (v6.1.0)', /DANCE_EXIT_CAP_MS = 15000/.test(src));
 if (failures) { console.error(failures + ' failures'); process.exit(1); }
 console.log('anim-state regression: all pass');

@@ -140,10 +140,22 @@ function petWindowSize() {
     bubbleHeight: measuredBubbleH,
   });
 }
+/* v6.1.0: at the new XXL/XXXL sizes the ideal window can be taller
+ * than the work area (1080p + bubble shown). Clamp the height to the
+ * work area and shrink the reported stage by the overflow, so the
+ * bottom-anchored stage keeps her feet on screen instead of pushing
+ * them past the display's bottom edge. No-op at every size that
+ * already fits. */
+function clampSizeToArea(size, area) {
+  if (!area || size.height <= area.height) return size;
+  const over = size.height - area.height;
+  return { ...size, height: area.height,
+    stageHeight: Math.max(120, size.stageHeight - over) };
+}
 function resizePetWindow() {
   if (!win || win.isDestroyed()) return;
-  const size = petWindowSize();
   const display = screen.getDisplayMatching(win.getBounds());
+  const size = clampSizeToArea(petWindowSize(), display.workArea);
   const next = geometry.anchoredBounds(win.getBounds(), size,
     display.workArea, config.fullBody !== false);
   win.setBounds(next);
@@ -157,8 +169,8 @@ function resetWindowSizePosition() {
   state.size = 'M'; state.scale = 1; config.fullBody = true; state.bubbleVisible = true;
   measuredBubbleH = geometry.DEFAULT_BUBBLE_H;
   saveConfig();
-  const size = petWindowSize();
   const display = screen.getPrimaryDisplay();
+  const size = clampSizeToArea(petWindowSize(), display.workArea);
   const pos = perchPosition(size, display);
   win.setBounds(geometry.anchoredBounds(
     { ...pos, width: size.width, height: size.height }, size,
@@ -1623,7 +1635,7 @@ function buildMenu() {
     {
       label: 'Size',
       submenu: Object.keys(SIZES).map((key) => ({
-        label: { S: 'Small', M: 'Medium', L: 'Large' }[key],
+        label: { S: 'Small', M: 'Medium', L: 'Large', XL: 'Extra Large', XXL: 'XXL — Huge', XXXL: 'XXXL — Desktop Gremlin' }[key] || key,
         type: 'radio',
         checked: state.size === key,
         click: () => setSize(key),

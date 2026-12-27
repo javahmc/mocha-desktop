@@ -10,9 +10,16 @@ const SIZES = {
   M: { width: 340, stageFull: 476, stagePerch: 320, scale: 1 },
   L: { width: 420, stageFull: 588, stagePerch: 400, scale: 1.24 },
   XL: { width: 510, stageFull: 714, stagePerch: 480, scale: 1.5 },
+  // v6.1.0: Coffee wants her able to go BIGGER — two presets above
+  // the old XL ceiling, and MAX_SCALE raised to match the top one.
+  // On short displays the window can exceed the work-area height;
+  // main's resize path clamps the window (and the stage height it
+  // reports) to the work area so her feet stay on screen.
+  XXL: { width: 620, stageFull: 868, stagePerch: 583, scale: 1.82 },
+  XXXL: { width: 714, stageFull: 1000, stagePerch: 671, scale: 2.1 },
 };
 const MIN_SCALE = 0.7;
-const MAX_SCALE = 1.6;
+const MAX_SCALE = 2.1;
 function clampScale(v) {
   const n = Number(v);
   return Math.min(MAX_SCALE, Math.max(MIN_SCALE, Number.isFinite(n) ? n : 1));

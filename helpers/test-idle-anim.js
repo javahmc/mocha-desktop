@@ -61,8 +61,8 @@ const factory = new Function('clipAssignments', `
 const eng = factory({});
 eng.rebuildIdlePool();
 const rp = eng.getPool();
-ok(rp.common.length === 2 && rp.uncommon.length === 2 && rp.rare.length === 7,
-  'renderer pool mirrors built-ins (common 2, uncommon 2 incl. bubblegum v5.5.24, rare 7 incl. fourth-wall kiss+knock + slow-dance idle v5.5.25)');
+ok(rp.common.length === 3 && rp.uncommon.length === 3 && rp.rare.length === 8,
+  'renderer pool mirrors built-ins (common 3, uncommon 3 incl. bubblegum v5.5.24, rare 8 incl. fourth-wall kiss+knock + slow-dance idle v5.5.25 + grok sway/hip-sway/floor v6.1.0)');
 // Deterministic RNG: cycle rolls through [0,1).
 function cycler() { let x = 0; return () => { x = (x + 0.0137) % 1; return x; }; }
 const rng = cycler();
@@ -108,17 +108,22 @@ ok(hardRepeats === 0, 'no immediate repeats except sole-entry tiers over ' + N +
 // Studio entry favoured 2:1 inside its tier.
 const eng2 = factory({ 'idle-common': { file: 'C:/clips/custom.webm' } });
 eng2.rebuildIdlePool();
-ok(eng2.getPool().common.length === 3, 'studio entry joins common pool');
-const rng2 = cycler();
-let studioPicks = 0; const M = 3000;
+ok(eng2.getPool().common.length === 4, 'studio entry joins common pool');
+// v6.1.0: real RNG here — the deterministic cycler aliases against
+// the enlarged common pool (3 builtins + studio) and reports ~11%
+// where a true random draw measures ~24%. The invariant under test
+// is the 2:1 favouring, so sample it honestly.
+const rng2 = Math.random;
+let studioPicks = 0; const M = 20000;
 for (let i = 0; i < M; i++) {
   const e = eng2.pickIdleEntry(rng2);
   eng2.setLast(e.id);
   if (e.id === 'studio-common') studioPicks++;
 }
 // Common tier is picked ~70% of the time (three live tiers since
-// v5.5.22); within it the studio entry has weight 2 of 4 total, minus
-// no-repeat suppression → expect ~15-30% of all picks.
+// v5.5.22); within it the studio entry has weight 2 of 5 total
+// (3 builtins since the v6.1.0 grok sway joined), minus no-repeat
+// suppression → expect ~15-30% of all picks.
 const studioShare = studioPicks / M;
 ok(studioShare > 0.12 && studioShare < 0.35,
   'studio entry favoured inside tier (share ' + (studioShare * 100).toFixed(1) + '%)');

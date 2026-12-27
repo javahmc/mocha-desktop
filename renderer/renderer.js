@@ -27,6 +27,23 @@ const CLIPS = {
   // of the turnaround clip — from his hand-picked pose at
   // frame 46 to the hip-pop landing at frame 65.
   'dance-turn': 'dance-turn.webm',
+  // v6.1.0: Grok batch slotting — Coffee's own Grok Imagine dances,
+  // keyed to alpha WebM with the v6.0.2 pipeline (libvpx decode
+  // discipline + decode-verified alpha on every file). All are
+  // boomerang-groove dances (GROOVE_LOOPS) in the mid lane;
+  // dance-grok-floor (his hand-directed micro floor loop) is the
+  // rare pick (weighted draw) and doubles as a very-rare idle.
+  // Loop-11 was rejected by Coffee and is NOT shipped. Loop-6 was
+  // superseded by Coffee's own directed cuts of the same source.
+  'dance-grok-2': 'grok-dance-2.webm',
+  'dance-grok-3': 'grok-dance-3.webm',
+  'dance-grok-4': 'grok-dance-4.webm',
+  'dance-grok-5': 'grok-dance-5.webm',
+  'dance-grok-8': 'grok-dance-8.webm',
+  'dance-grok-9': 'grok-dance-9.webm',
+  'dance-grok-10': 'grok-dance-10.webm',
+  'dance-grok-coffee': 'grok-dance-coffee.webm',
+  'dance-grok-floor': 'grok-dance-floor.webm',
   'dance-fast': 'dance-fluid.webm', // >125 hype/jump: CSS variant until Studio render assigned
   // v5.5.22 phone check (30-min long idle): intro (pocket → phone up),
   // seamless reading loop, put-away outro, then the welcome-back
@@ -122,6 +139,17 @@ const FRAMING_DEFAULTS = {
   'cozy-morning-dance-intro.webm': 'full', 'cozy-morning-dance-groove.webm': 'full',
   'espresso-dance-intro.webm': 'full', 'espresso-dance-groove.webm': 'full',
   'cold-day-dance-intro.webm': 'full', 'cold-day-dance-groove.webm': 'full',
+  // v6.1.0 Grok batch (all full-body, keyed + decode-verified alpha).
+  'grok-dance-2.webm': 'full', 'grok-dance-2-intro.webm': 'full', 'grok-dance-2-groove.webm': 'full',
+  'grok-dance-3.webm': 'full', 'grok-dance-3-intro.webm': 'full', 'grok-dance-3-groove.webm': 'full',
+  'grok-dance-4.webm': 'full', 'grok-dance-4-intro.webm': 'full', 'grok-dance-4-groove.webm': 'full',
+  'grok-dance-5.webm': 'full', 'grok-dance-5-intro.webm': 'full', 'grok-dance-5-groove.webm': 'full',
+  'grok-dance-8.webm': 'full', 'grok-dance-8-intro.webm': 'full', 'grok-dance-8-groove.webm': 'full',
+  'grok-dance-9.webm': 'full', 'grok-dance-9-intro.webm': 'full', 'grok-dance-9-groove.webm': 'full',
+  'grok-dance-10.webm': 'full', 'grok-dance-10-intro.webm': 'full', 'grok-dance-10-groove.webm': 'full',
+  'grok-dance-coffee.webm': 'full', 'grok-dance-coffee-intro.webm': 'full', 'grok-dance-coffee-groove.webm': 'full',
+  'grok-dance-floor.webm': 'full', 'grok-dance-floor-intro.webm': 'full', 'grok-dance-floor-groove.webm': 'full',
+  'grok-idle-1.webm': 'full', 'grok-idle-7.webm': 'full',
 };
 
 /* ================= v5.5.23 loop regions (Coffee's rule) =====
@@ -204,6 +232,18 @@ const GROOVE_LOOPS = {
   'cozy-morning-dance.webm': { intro: 'outfits/cozy-morning-dance-intro.webm', groove: 'outfits/cozy-morning-dance-groove.webm' },
   'espresso-dance.webm': { intro: 'outfits/espresso-dance-intro.webm', groove: 'outfits/espresso-dance-groove.webm' },
   'cold-day-dance.webm': { intro: 'outfits/cold-day-dance-intro.webm', groove: 'outfits/cold-day-dance-groove.webm' },
+  // v6.1.0 Grok batch: the source loops were already built as
+  // lead-in + boomeranged groove, so the split is mechanical —
+  // intro = the lead-in frames, groove = one boomerang cycle.
+  'grok-dance-2.webm': { intro: 'grok-dance-2-intro.webm', groove: 'grok-dance-2-groove.webm' },
+  'grok-dance-3.webm': { intro: 'grok-dance-3-intro.webm', groove: 'grok-dance-3-groove.webm' },
+  'grok-dance-4.webm': { intro: 'grok-dance-4-intro.webm', groove: 'grok-dance-4-groove.webm' },
+  'grok-dance-5.webm': { intro: 'grok-dance-5-intro.webm', groove: 'grok-dance-5-groove.webm' },
+  'grok-dance-8.webm': { intro: 'grok-dance-8-intro.webm', groove: 'grok-dance-8-groove.webm' },
+  'grok-dance-9.webm': { intro: 'grok-dance-9-intro.webm', groove: 'grok-dance-9-groove.webm' },
+  'grok-dance-10.webm': { intro: 'grok-dance-10-intro.webm', groove: 'grok-dance-10-groove.webm' },
+  'grok-dance-coffee.webm': { intro: 'grok-dance-coffee-intro.webm', groove: 'grok-dance-coffee-groove.webm' },
+  'grok-dance-floor.webm': { intro: 'grok-dance-floor-intro.webm', groove: 'grok-dance-floor-groove.webm' },
 };
 const GROOVE_MANAGED = new Set([
   'dance-intro.webm', 'dance-groove.webm',
@@ -217,6 +257,15 @@ const GROOVE_MANAGED = new Set([
   'cozy-morning-dance-intro.webm', 'cozy-morning-dance-groove.webm',
   'espresso-dance-intro.webm', 'espresso-dance-groove.webm',
   'cold-day-dance-intro.webm', 'cold-day-dance-groove.webm',
+  'grok-dance-2-intro.webm', 'grok-dance-2-groove.webm',
+  'grok-dance-3-intro.webm', 'grok-dance-3-groove.webm',
+  'grok-dance-4-intro.webm', 'grok-dance-4-groove.webm',
+  'grok-dance-5-intro.webm', 'grok-dance-5-groove.webm',
+  'grok-dance-8-intro.webm', 'grok-dance-8-groove.webm',
+  'grok-dance-9-intro.webm', 'grok-dance-9-groove.webm',
+  'grok-dance-10-intro.webm', 'grok-dance-10-groove.webm',
+  'grok-dance-coffee-intro.webm', 'grok-dance-coffee-groove.webm',
+  'grok-dance-floor-intro.webm', 'grok-dance-floor-groove.webm',
 ]);
 /* The walk video lives on its own element (not the dual-video stage),
  * so its region is applied there: REGION_ONLY walks loop [start, end]
@@ -225,6 +274,49 @@ const WALK_REGION = { start: 1.17, end: 3.17 };
 let assetFraming = { ...FRAMING_DEFAULTS };
 let framingReportTimer = null;
 function framingKey(file) { return String(file || '').split(/[\\/]/).pop(); }
+/* v6.1.0 ASSET SCALE NORMALIZATION (Coffee's per-asset table).
+ * Measured on the shipped bytes (alpha bbox, libvpx decode): the
+ * outfit assets did NOT share the signature fit's scale — square
+ * stills presented her ~0.68 of stage height vs the signature
+ * still's 0.9865, and e.g. Baby Blue Chrome's idle (0.8961) loomed
+ * over its own still (0.6883) — the size pop he screenshotted.
+ * Every factor below = signature target / measured on-screen body
+ * height for that asset type (still 0.9865, idle 0.9883, dance
+ * 0.9602 of stage height; dance families share the full file's
+ * factor so intro/groove seams never pop). Applied as a CSS
+ * transform scale around the bottom-center anchor (her ground
+ * line) wherever an element takes a new source: playState swaps,
+ * the groove handoff, loop crossfades, and the still on wear/boot.
+ * Signature's own assets are the reference and carry no factor.
+ * goth-y2k.webp is absent on purpose: that still is fully opaque
+ * (no alpha to measure) — pre-existing defect, flagged separately. */
+const ASSET_SCALE = {
+  // outfit stills (square canvas, width-limited: hFrac/1.4 on screen)
+  'signature.webp': 1.4440, 'pink-satin.webp': 1.4427,
+  'y2k-baddie.webp': 1.4333, 'lavender-mini.webp': 1.4373,
+  'baby-blue-chrome.webp': 1.4333, 'cozy-morning.webp': 1.4173,
+  'espresso.webp': 1.4387, 'cold-day.webp': 1.4305,
+  'hot-day.webp': 1.4373, 'rainy-day.webp': 1.4001,
+  // outfit idles (target: idle-fluid maxH 0.9883)
+  'baby-blue-chrome-idle.webm': 1.1029, 'cold-day-idle.webm': 1.0480,
+  'cozy-morning-idle.webm': 1.0473, 'espresso-idle.webm': 1.0560,
+  'goth-y2k-idle.webm': 0.9945, 'lavender-mini-idle.webm': 1.0260,
+  'pink-satin-idle.webm': 1.4171, 'y2k-baddie-idle.webm': 1.0649,
+  // outfit dance families (target: dance-fluid maxH 0.9602)
+  'cold-day-dance.webm': 1.0158, 'cold-day-dance-intro.webm': 1.0158, 'cold-day-dance-groove.webm': 1.0158,
+  'cozy-morning-dance.webm': 1.0200, 'cozy-morning-dance-intro.webm': 1.0200, 'cozy-morning-dance-groove.webm': 1.0200,
+  'espresso-dance.webm': 1.0242, 'espresso-dance-intro.webm': 1.0242, 'espresso-dance-groove.webm': 1.0242,
+  'goth-y2k-dance.webm': 0.9732, 'goth-y2k-dance-intro.webm': 0.9732, 'goth-y2k-dance-groove.webm': 0.9732,
+  'lavender-mini-dance.webm': 1.0328, 'lavender-mini-dance-intro.webm': 1.0328, 'lavender-mini-dance-groove.webm': 1.0328,
+  'pink-satin-dance.webm': 1.1286, 'pink-satin-dance-intro.webm': 1.1286, 'pink-satin-dance-groove.webm': 1.1286,
+  'y2k-baddie-dance.webm': 1.0372, 'y2k-baddie-dance-intro.webm': 1.0372, 'y2k-baddie-dance-groove.webm': 1.0372,
+};
+function applyAssetScale(el, file) {
+  if (!el) return;
+  const f = ASSET_SCALE[framingKey(file)] || 1;
+  el.style.transform = f !== 1 ? `scale(${f})` : '';
+  el.style.transformOrigin = f !== 1 ? '50% 100%' : '';
+}
 function framingOf(file) {
   if (!file) return null;
   if (assetFraming[file]) return assetFraming[file];
@@ -585,16 +677,29 @@ let danceTier = 'mid';
  * outfit override in resolveClipFile still layer on top untouched. */
 const DANCE_LANES = {
   slow: ['dance-slow'],
-  mid: ['dance-mid', 'dance-turn'],
+  // v6.1.0: the Grok batch joins the mid (signature) lane — nine of
+  // Coffee's own generated dances, keyed + alpha-verified.
+  mid: ['dance-mid', 'dance-turn',
+    'dance-grok-2', 'dance-grok-3', 'dance-grok-4', 'dance-grok-5',
+    'dance-grok-8', 'dance-grok-9', 'dance-grok-10', 'dance-grok-coffee',
+    'dance-grok-floor'],
   fast: ['dance-mid'], // no distinct fast clip yet (hip-shake rejected)
 };
+/* v6.1.0: per-pick weights for the dance draw (default 1). The floor
+ * loop is Coffee-designated RARE as a dance, so it draws at 1/5 the
+ * rate of a regular pick when it competes in the lane. */
+const DANCE_PICK_WEIGHTS = { 'dance-grok-floor': 0.2 };
 let lastDancePick = null;
 let dancePick = 'dance-mid';
 function drawDanceState() {
   const pool = DANCE_LANES[danceTier] || DANCE_LANES.mid;
   const choices = pool.filter((s) => s !== lastDancePick);
   const list = choices.length ? choices : pool;
-  dancePick = list[Math.floor(Math.random() * list.length)];
+  let total = 0;
+  for (const s of list) total += DANCE_PICK_WEIGHTS[s] || 1;
+  let roll = Math.random() * total;
+  dancePick = list[list.length - 1];
+  for (const s of list) { roll -= DANCE_PICK_WEIGHTS[s] || 1; if (roll <= 0) { dancePick = s; break; } }
   lastDancePick = dancePick;
   return dancePick;
 }
@@ -618,6 +723,44 @@ function startDanceRedraw() {
 }
 function stopDanceRedraw() {
   if (danceRedrawTimer) { clearInterval(danceRedrawTimer); danceRedrawTimer = null; }
+}
+/* ================= v6.1.0 graceful dance exit =================
+ * Coffee's rule: when the music stops, she FINISHES the groove she
+ * is in — no mid-motion cut to idle. onDanceStop no longer switches
+ * state immediately; it arms danceExitPending and the cycle boundary
+ * does the switch:
+ *   - boomerang-groove dances: the loop watcher sees the groove
+ *     element's currentTime wrap (native loop restart);
+ *   - region/seam dances: loopCrossfade's trigger point IS the
+ *     boundary, so it exits instead of wrapping;
+ *   - a 15s cap timer guarantees she never dances on in silence if
+ *     no boundary is ever observed (throttled watcher, odd states).
+ * Music restarting (onDanceStart), a forced dance, or any non-dance
+ * playState cancels the pending exit. */
+let danceExitPending = false;
+let danceExitCapTimer = null;
+const DANCE_EXIT_CAP_MS = 15000;
+function cancelGracefulDanceExit() {
+  danceExitPending = false;
+  if (danceExitCapTimer) { clearTimeout(danceExitCapTimer); danceExitCapTimer = null; }
+}
+function finishGracefulDanceExit() {
+  if (!danceExitPending) return;
+  cancelGracefulDanceExit();
+  if (!musicDancing && !forcedDance) { playState(underlyingState()); applyRate(); }
+}
+function beginGracefulDanceExit() {
+  stopDanceRedraw();
+  if (forcedDance) { playState(underlyingState()); applyRate(); return; }
+  const v = videos[activeVideo];
+  const onStage = currentState && currentState.startsWith('dance')
+    && v && v.classList.contains('active') && !v.paused && !oneShot;
+  if (!onStage) { playState(underlyingState()); applyRate(); return; }
+  danceExitPending = true;
+  loopCtx._exitPrevT = null;
+  if (danceExitCapTimer) clearTimeout(danceExitCapTimer);
+  danceExitCapTimer = setTimeout(finishGracefulDanceExit, DANCE_EXIT_CAP_MS);
+  applyRate();
 }
 let overrideUntil = 0;
 let resumeTimer = null;
@@ -687,6 +830,11 @@ function resolveClipFile(state, assignedHere) {
 
 function playState(state, { force = false } = {}) {
   if (!CLIPS[state]) return;
+  // v6.1.0: anything that takes the stage away from the dance
+  // cancels a pending graceful exit (it only ever applies to the
+  // dance it was armed on).
+  if (!state.startsWith('dance')
+      && typeof cancelGracefulDanceExit === 'function') cancelGracefulDanceExit();
   if (state === currentState && !force
       && videos[activeVideo].classList.contains('active')) { applyRate(); return; }
   const gen = ++animGen;
@@ -755,6 +903,7 @@ function playState(state, { force = false } = {}) {
   if (next._grooveEnded) { next.removeEventListener('ended', next._grooveEnded); next._grooveEnded = null; }
   if (next._grooveTimer) { clearTimeout(next._grooveTimer); next._grooveTimer = null; }
   next.src = assetUrl(stageFile);
+  applyAssetScale(next, stageFile); // v6.1.0 per-asset scale normalization
   // v5.5.23: region clips are wrapped by the loop engine, not the
   // native loop (which would play the settle beat at the file end).
   // v5.5.24: a groove intro must also play exactly once — its
@@ -809,6 +958,7 @@ function loopBegin(file, gen) {
   loopCtx.crossing = false;
   loopCtx.cycles = 0;
   loopCtx.mode = null;
+  loopCtx._exitPrevT = null; // v6.1.0: groove-wrap exit detection starts fresh per file
 }
 /* v5.5.24: intro → boomerang-groove handoff. Event-driven ('ended'),
  * with a generous backstop timer in case 'ended' is ever swallowed.
@@ -837,6 +987,7 @@ function armGrooveHandoff(el, gen, groove) {
     el.oncanplay = null;
     el.onerror = null;
     el.src = assetUrl(groove.groove);
+    applyAssetScale(el, groove.groove); // v6.1.0: groove follows its family's factor
     el.loop = true; // native loop of the boomerang file — the whole point
     el.play().catch(() => {});
     loopBegin(groove.groove, gen);
@@ -859,6 +1010,14 @@ function armGrooveHandoff(el, gen, groove) {
   el._grooveTimer = setTimeout(doSwap, 6000);
 }
 function loopCrossfade(target) {
+  // v6.1.0 graceful exit: this trigger point IS the cycle boundary
+  // (region end / file seam) — if an exit is pending, leave the
+  // stage here instead of wrapping into another cycle.
+  if (typeof danceExitPending !== 'undefined' && danceExitPending
+      && !musicDancing && currentState && currentState.startsWith('dance')) {
+    finishGracefulDanceExit();
+    return;
+  }
   const cur = videos[activeVideo];
   const nxt = videos[1 - activeVideo];
   if (!cur || !nxt || loopCtx.crossing) return;
@@ -889,6 +1048,7 @@ function loopCrossfade(target) {
   if (!nxt.currentSrc || nxt.dataset.loopSrc !== loopCtx.file) {
     nxt.dataset.loopSrc = loopCtx.file;
     nxt.src = assetUrl(loopCtx.file);
+    applyAssetScale(nxt, loopCtx.file); // v6.1.0
     nxt.oncanplay = () => { try { nxt.currentTime = target; } catch (_) {} };
   } else {
     try { nxt.currentTime = target; } catch (_) {}
@@ -915,6 +1075,17 @@ setInterval(() => {
     // source once (rate-capped). A statue mid-swing with the host
     // bounce still running is the v5.5.24 failure this guards.
     if (loopCtx.gen === animGen && currentState.startsWith('dance') && !oneShot) {
+      // v6.1.0 graceful exit: a native-loop wrap (currentTime drops
+      // back to ~0) is the groove cycle boundary — if an exit is
+      // pending, this wrap ends the dance instead of looping on.
+      if (typeof danceExitPending !== 'undefined' && danceExitPending && !musicDancing) {
+        const tNow = v.currentTime;
+        if (loopCtx._exitPrevT != null && tNow < loopCtx._exitPrevT - 0.3) {
+          finishGracefulDanceExit();
+          return;
+        }
+        loopCtx._exitPrevT = tNow;
+      }
       if (v.paused || v.ended) { v.play().catch(() => {}); loopCtx._grooveT = null; loopCtx._grooveStuckTicks = 0; }
       else if (loopCtx._grooveT === v.currentTime) {
         // v6.0.1: count consecutive frozen WATCHER TICKS, not wall
@@ -1161,16 +1332,24 @@ const IDLE_POOL_BUILTINS = {
   common: [
     { id: 'builtin-calm', label: 'Calm idle', kind: 'clip', file: 'idle-fluid.webm', maxMs: 9000 },
     { id: 'builtin-stretch', label: 'Stretch + yawn', kind: 'clip', file: 'idle-stretch.webm', maxMs: 9000 },
+    // v6.1.0: Grok loop-7 — standing micro-sway, a true living idle.
+    { id: 'builtin-grok-sway', label: 'Grok sway idle', kind: 'clip', file: 'grok-idle-7.webm', maxMs: 11500 },
   ],
   uncommon: [
     { id: 'builtin-playful', label: 'Playful (locs flip + nail check)', kind: 'clip', file: 'idle-playful.webm', maxMs: 9000 },
     // v5.5.24: bubblegum idle — a true loop (starts/ends on the same
     // pose), so it takes the standard seam-crossfade treatment.
     { id: 'builtin-bubblegum', label: 'Bubblegum', kind: 'clip', file: 'idle-bubblegum.webm', maxMs: 7000 },
+    // v6.1.0: Grok loop-1 — pre-zoom hip-sway salvage, short beat.
+    { id: 'builtin-grok-hipsway', label: 'Grok hip-sway idle', kind: 'clip', file: 'grok-idle-1.webm', maxMs: 4500 },
   ],
   rare: [
     { id: 'builtin-coffee', label: 'Coffee sip', kind: 'clip', file: 'idle-coffee.webm', maxMs: 9000 },
     { id: 'builtin-snack', label: 'Snack (fries)', kind: 'clip', file: 'idle-snack.webm', maxMs: 9000 },
+    // v6.1.0: Coffee's hand-directed Grok floor loop as a VERY RARE
+    // idle (weight 0.25 inside the rare tier) — plays the full file
+    // once through like the slow-dance entry below.
+    { id: 'builtin-grok-floor', label: 'Grok floor (very rare)', kind: 'clip', file: 'grok-dance-floor.webm', maxMs: 9000, weight: 0.25 },
     // v5.5.24 fourth-wall set: full sequences (walk up → glass beat →
     // walk back), NOT grooves — they play once through via the
     // one-shot machinery and are exempt from loop regions.
@@ -1189,7 +1368,9 @@ let idlePool = { common: [], uncommon: [], rare: [] };
 function rebuildIdlePool() {
   idlePool = { common: [], uncommon: [], rare: [] };
   for (const tier of Object.keys(IDLE_POOL_BUILTINS)) {
-    for (const e of IDLE_POOL_BUILTINS[tier]) idlePool[tier].push({ ...e, weight: 1 });
+    // v6.1.0: a builtin entry may carry its own weight (the very-rare
+    // Grok floor idle); default stays 1.
+    for (const e of IDLE_POOL_BUILTINS[tier]) idlePool[tier].push({ ...e, weight: e.weight || 1 });
     const asg = clipAssignments['idle-' + tier];
     const file = typeof asg === 'string' ? asg : asg && (asg.file || asg.path);
     if (file) {
@@ -1254,6 +1435,8 @@ function pickIdleEntry(rng) {
 }
 function idleAnimAllowed() {
   if (!idleAnim.enabled || idleAnim.playing) return false;
+  // v6.1.0: never hijack the stage during a graceful dance exit.
+  if (typeof danceExitPending !== 'undefined' && danceExitPending) return false;
   if (document.hidden) return false;
   if (document.body.classList.contains('perf-mode')) return false; // gaming/DND freeze
   if (speechDnd) return false;                                     // DND
@@ -1542,6 +1725,7 @@ window.mocha.on('mocha:outfit', (payload) => {
   if (!payload || !payload.stillDataUrl) return;
   stillEl.dataset.fallback = '';
   stillEl.src = payload.stillDataUrl;
+  applyAssetScale(stillEl, (payload.id || 'signature') + '.webp'); // v6.1.0
   // v5.5.23: track the worn outfit so its dance/idle clips take over
   // (resolveClipFile / rebuildIdlePool) and refresh the live stage.
   const nextOutfit = payload.id || 'signature';
@@ -1805,9 +1989,11 @@ document.addEventListener('contextmenu', (e) => {
     if (!stillEl.dataset.fallback) {
       stillEl.dataset.fallback = '1';
       stillEl.src = '../assets/mocha-still.webp'; // asar-relative fallback
+      applyAssetScale(stillEl, 'mocha-still.webp'); // v6.1.0: reference still, factor 1
     } else { stillEl.style.visibility = 'hidden'; } // never broken-image icon
   };
   stillEl.src = init.stillDataUrl || assetUrl('mocha-still.webp');
+  applyAssetScale(stillEl, (init.outfitId || 'signature') + '.webp'); // v6.1.0
   if (walkEl) { // v5.5.11 walk cycle (ships in clips-pack overlay)
     walkEl.onload = () => { walkEl.dataset.ok = '1'; };
     walkEl.onerror = () => { walkEl.hidden = true; };
@@ -2307,6 +2493,7 @@ function initMusic(music) {
     say: (text) => { if (!musicBusy()) showSpeech(text); },
     onDanceStart: () => {
       musicDancing = true;
+      cancelGracefulDanceExit(); // music is back — no exit to finish
       // v6.0.1: draw from the current BPM lane's pool (never the same
       // pick twice running) and arm the ~25s session re-draw. Tier
       // changes mid-dance re-assert danceState() (the current pick,
@@ -2321,7 +2508,10 @@ function initMusic(music) {
         playState(danceState());
       }
     },
-    onDanceStop: () => { musicDancing = false; playState(underlyingState()); stopDanceRedraw(); applyRate(); },
+    // v6.1.0: graceful exit — she finishes the current groove cycle
+    // before resting (see beginGracefulDanceExit); the immediate
+    // switch only happens when no dance is actually on stage.
+    onDanceStop: () => { musicDancing = false; beginGracefulDanceExit(); },
     onError: (err) => {
       setStatus(err.message);
       window.MochaMusic.showPanel(true);

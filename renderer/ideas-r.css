@@ -1,7 +1,8 @@
 /* Mocha Desktop — idea batch R (renderer-only features).
  * Loaded after styles.css/music.css/gremlin.css/weather-window.css.
  * Features: typing bongo, head-pat zones, top-bar fade, emotion
- * expressions, random eating overlay. (Lip-sync mouth removed v5.5.11.) */
+ * expressions. (Lip-sync mouth removed v5.5.11; eating overlay
+ * removed v6.1.0.) */
 
 /* ---------- 8b. Top bar fade ---------- */
 /* Fade only the header's text/decoration children so the screen-aware
@@ -118,28 +119,12 @@
  * overlay can't track the render's real mouth — real lip movement needs
  * rigged/layered art, not overlays. Do not re-attempt with shapes. */
 
-/* ---------- Modified-4a. Random eating ---------- */
-#eat-overlay {
-  position: absolute; z-index: 5; left: 50%; bottom: 26%;
-  transform: translateX(-50%);
-  display: flex; flex-direction: column; align-items: center; gap: 0;
-  pointer-events: none; opacity: 0; transition: opacity .3s ease;
-}
-#stage.eating #eat-overlay { opacity: 1; }
-#eat-prop { font-size: 46px; animation: eat-bob .45s ease-in-out infinite; filter: drop-shadow(0 4px 8px rgba(61,36,54,.35)); }
-#eat-nom {
-  font-size: 12.5px; font-weight: 800; color: #9d174d;
-  background: rgba(255,247,251,.92); border: 1.5px solid #f9a8d4;
-  border-radius: 999px; padding: 1px 9px; margin-top: -6px;
-  animation: eat-nom-pop .9s ease-in-out infinite;
-}
-@keyframes eat-bob { 0%,100% { transform: translateY(0) rotate(-3deg); } 50% { transform: translateY(-5px) rotate(3deg); } }
-@keyframes eat-nom-pop { 0%,100% { transform: scale(1); } 50% { transform: scale(1.12); } }
-#stage.eating #still, #stage.eating .clip.active { animation: eat-chew .45s ease-in-out infinite; }
-@keyframes eat-chew { 0%,100% { translate: 0 0; } 50% { translate: 0 -2px; } }
+/* ---------- Modified-4a. Random eating: REMOVED in v6.1.0 ----------
+ * #eat-overlay, the chew/bob keyframes and the #stage.eating rules
+ * are gone with the feature (see ideas-r.js). */
 
 /* Gaming perf mode: freeze batch-R animations with everything else. */
-body.perf-mode #bongo, body.perf-mode #eat-overlay,
+body.perf-mode #bongo,
 body.perf-mode #emo-overlay { display: none !important; }
 body.perf-mode #stage #still, body.perf-mode #stage .clip { animation: none !important; }
 

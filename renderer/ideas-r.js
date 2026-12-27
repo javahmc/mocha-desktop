@@ -17,12 +17,10 @@
  *     ~3.5s: overlay glyph + filter/animation variant per emotion.
  * 11. Lip-sync — REMOVED in v5.5.11 (mouth overlay verdict; see the
  *     section note below). No toggle remains.
- * 4a'. Random eating — renderer interval loop (no main behavior-timer
- *     hook reaches the renderer for this): every 20s it rolls, with a
- *     >=3min cooldown and a random 90–210s target gap, gated on document
- *     visibility, perf-mode/DND (bridge), not busy/typing/dragging, not
- *     speaking and not music-dancing. Shows a ramen/burger prop with a
- *     chew animation + nom quips via showSpeech for ~4.2s.
+ * 4a'. Random eating — REMOVED in v6.1.0 (Coffee: the burger/noodles
+ *     emoji overlay had no real animation tied to it). The fries VIDEO
+ *     (idle-snack.webm, rare idle pool) is the eating beat now. Code,
+ *     #eat-overlay element and CSS all removed; do not re-add.
  *
  * Everything degrades silently if the bridge or voice engines are absent.
  */
@@ -199,7 +197,8 @@
    * Coffee's verdict: the mouth overlay was "just a random circle that
    * moves" — it never tracked her real mouth. Real lip movement needs
    * rigged/layered art, not overlays. Do not re-attempt with shapes.
-   * voiceSpeaking() below survives: the eating gate uses it. */
+   * voiceSpeaking() below survives as a general TTS-state utility
+   * (its last consumer, the eating gate, was removed in v6.1.0). */
 
   function voiceSpeaking() {
     try {
@@ -214,49 +213,11 @@
     } catch (_) {}
     return false;
   }
-  /* ================= 4a'. Random eating ================= */
-  const EATS = [
-    { prop: '🍜', name: 'ramen', quips: [
-      'Ramen break. Slurping is a skill, watch and learn.',
-      'This ramen? Elite. The broth understands me.'] },
-    { prop: '🍔', name: 'burger', quips: [
-      'Burger acquired. Do not perceive my burger technique.',
-      'One burger, zero regrets. Chef Mocha did that.'] },
-  ];
-  let eatIdx = Math.floor(Math.random() * EATS.length);
-  let lastEatAt = 0;
-  let nextEatAt = Date.now() + 60000 + Math.random() * 90000; // 1–2.5 min in
-  let eatTimer = null;
-  function eatingAllowed() {
-    if (document.hidden) return false;
-    if (document.body.classList.contains('perf-mode')) return false;
-    if (isDnd() || isBusy()) return false;
-    if (voiceSpeaking()) return false;
-    const stage = $('stage');
-    if (stage && stage.classList.contains('mocha-dancing')) return false;
-    if (stage && stage.classList.contains('eating')) return false;
-    return true;
-  }
-  function doEat() {
-    const stage = $('stage'); if (!stage) return;
-    const eat = EATS[eatIdx % EATS.length]; eatIdx += 1;
-    const prop = $('eat-prop'); if (prop) prop.textContent = eat.prop;
-    stage.classList.add('eating');
-    lastEatAt = Date.now();
-    say(eat.quips[Math.floor(Math.random() * eat.quips.length)]);
-    setTimeout(() => { if (stage.classList.contains('eating')) say('nom nom nom ♡'); }, 2100);
-    clearTimeout(eatTimer);
-    eatTimer = setTimeout(() => {
-      stage.classList.remove('eating');
-      nextEatAt = Date.now() + 90000 + Math.random() * 120000; // 1.5–3.5 min
-    }, 4200);
-  }
-  setInterval(() => {
-    if (Date.now() < nextEatAt) return;
-    if (Date.now() - lastEatAt < 180000) return; // >=3 min cooldown
-    if (!eatingAllowed()) { nextEatAt = Date.now() + 20000; return; }
-    doEat();
-  }, 5000);
+  /* ================= 4a'. Random eating: REMOVED in v6.1.0 ======
+   * The EATS emoji overlay (ramen/burger prop + chew CSS + nom
+   * quips) is gone entirely — element, styles and this trigger.
+   * Coffee's call: it had no real animation tied to it. The fries
+   * video in the rare idle pool is the eating beat now. */
 
   /* ================= boot ================= */
   function initMainEvents() {
@@ -303,7 +264,7 @@
   } else { init(); }
 
   window.MochaIdeasR = {
-    onText, classifyEmotion, consumePat, bongoTap, doPat, doEat,
-    _test: { classifyEmotion, eatingAllowed, voiceSpeaking },
+    onText, classifyEmotion, consumePat, bongoTap, doPat,
+    _test: { classifyEmotion, voiceSpeaking },
   };
 })();

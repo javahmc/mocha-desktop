@@ -154,6 +154,30 @@ if (fs.existsSync(extrasDir)) {
   }
 }
 
+// v6.1.0 patch overlay (patch-pack/): the newest asset wave (the
+// Grok dance/idle batch), layered LAST. Unlike extras it MAY replace
+// an earlier pack's file — that is its purpose (shipping a corrected
+// encode without rebuilding a 200+ part pack) — and every replacement
+// is logged by extractZip's overwritten list below. Built
+// duplicate-aware: it only carries files that are new or deliberate
+// replacements.
+const patchDir = path.join(root, 'patch-pack');
+if (fs.existsSync(patchDir)) {
+  const pparts = fs.readdirSync(patchDir).filter((f) => f.includes('.b64')).sort();
+  if (pparts.length) {
+    const pb64 = pparts.map((f) => fs.readFileSync(path.join(patchDir, f), 'utf8'))
+      .join('\n').split('\n').filter((l) => !l.startsWith('#')).join('')
+      .replace(/\s+/g, '');
+    const pzip = Buffer.from(pb64, 'base64');
+    const pn = extractZip(pzip, root);
+    console.log('[fetch-assets] patch-pack overlay extracted', pn.extracted, 'files');
+    if (pn.overwritten.length) {
+      console.log('[fetch-assets] patch-pack overlay replaced earlier-pack files:',
+        pn.overwritten.join(', '));
+    }
+  }
+}
+
 const missing = required.filter((x) => !fs.existsSync(path.join(assetsDir, x)) ||
   fs.statSync(path.join(assetsDir, x)).size === 0);
 if (missing.length) {
