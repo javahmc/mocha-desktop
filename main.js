@@ -409,7 +409,12 @@ function copyDiagnosticBundle() {
     version: app.getVersion(), platform: process.platform, arch: process.arch,
     config, state, logger,
     extra: { bridgeReady, perfActive, dndActive, pending: pending.size,
-      music: musicState, updater: updater.getState().status, assetCheck: assetSelfCheck() },
+      music: musicState, updater: updater.getState().status, assetCheck: assetSelfCheck(),
+      // v5.5.16: voice engine ground truth in every bundle — probe
+      // result/error plus the setup+probe log tail (paths redacted by
+      // diagnostics.redact). v5.5.13's bundle had ZERO probe entries.
+      voiceLab: (() => { try { return voiceLab ? voiceLab.status() : null; } catch (_) { return null; } })(),
+      voiceLabLogTail: (() => { try { return voiceLab ? voiceLab.setupLogTail(40) : null; } catch (_) { return null; } })() },
   });
   clipboard.writeText(bundle);
   sendRaw('mocha:status', 'Diagnostic bundle copied — paste it to Mocha, it is redacted (no secrets, no personal paths).');
@@ -4126,6 +4131,16 @@ if (!gotLock) {
     initDiagnostics();
     loadConfig();
     initLocalModules();
+    // v5.5.16: once the eager XTTS probe settles, clear any stale setup
+    // progress in the pet bubble (the ghost "Setting up XTTS…" bar) —
+    // guaranteed to run after voiceLab exists, unlike did-finish-load.
+    if (voiceLab && !voiceLab.xttsInstalled()) {
+      voiceLab.probeXtts().then(() => {
+        if (voiceLab && !voiceLab.status().setupRunning) {
+          send('mocha:voice-lab-progress', { phase: 'idle', pct: 0, label: '' });
+        }
+      }).catch(() => {});
+    }
     workerw.ensureDetachOnQuit(app);
     installMusicCapture();
     loadState();

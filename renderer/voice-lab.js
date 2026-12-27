@@ -336,7 +336,9 @@
         + (st.activeProfileName
           ? `<br>Active voice: <strong>${escapeHtml(st.activeProfileName)}</strong>`
           : '<br>No active voice profile yet — Piper is covering.')
-      : 'XTTS not set up yet. Piper/speechSynthesis is covering until you run setup.';
+      : 'XTTS engine not ready. Piper/speechSynthesis is covering. '
+        + 'The probe result below is the ground truth — no guessing.';
+    renderProbe(st);
     $('setup-xtts').disabled = !!st.setupRunning;
     $('setup-xtts').textContent = st.xttsInstalled
       ? 'Re-run XTTS setup' : 'Set up XTTS (~5GB once)';
@@ -382,6 +384,40 @@
     }
   }
 
+  /* v5.5.16: the Engine card shows the readiness probe's actual
+   * stdout/stderr/result — never a blind "not set up yet" again. */
+  function renderProbe(st) {
+    const box = $('probe-box');
+    if (!box) return;
+    if (st.xttsInstalled) {
+      box.hidden = false;
+      $('probe-result').innerHTML = '<span class="ok">Engine probe: PASS</span>'
+        + (st.xttsProbeAt
+          ? ' <span class="fine">' + new Date(st.xttsProbeAt).toLocaleTimeString() + '</span>'
+          : ' <span class="fine">(setup marker present)</span>');
+      showPre('probe-out', st.xttsProbeStdout ? 'stdout: ' + st.xttsProbeStdout : '');
+      showPre('probe-err', st.xttsProbeStderr ? 'stderr: ' + st.xttsProbeStderr : '');
+      return;
+    }
+    box.hidden = false;
+    if (st.xttsProbeRunning || st.xttsProbed === null || st.xttsProbed === undefined) {
+      $('probe-result').textContent = 'Engine probe: running import test (import TTS, torch)…';
+      showPre('probe-out', '');
+      showPre('probe-err', '');
+      return;
+    }
+    $('probe-result').innerHTML = '<span class="err">Engine probe: FAIL</span> — '
+      + escapeHtml(st.xttsProbeError || 'import test failed');
+    showPre('probe-out', st.xttsProbeStdout ? 'stdout: ' + st.xttsProbeStdout : '');
+    showPre('probe-err', st.xttsProbeStderr ? 'stderr: ' + st.xttsProbeStderr : '');
+  }
+  function showPre(id, text) {
+    const el = $(id);
+    if (!el) return;
+    el.hidden = !text;
+    if (text) el.textContent = text;
+  }
+
   function escapeHtml(s) {
     return String(s || '').replace(/[&<>"']/g, (c) => ({
       '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
@@ -392,6 +428,14 @@
     try { renderStatus(await window.mocha.voiceLabStatus()); }
     catch (_) { renderStatus(null); }
   }
+
+  $('probe-xtts').addEventListener('click', async () => {
+    $('probe-xtts').disabled = true;
+    $('probe-result').textContent = 'Engine probe: running import test…';
+    try { renderStatus(await window.mocha.voiceLabProbe()); }
+    catch (_) { refresh(); }
+    $('probe-xtts').disabled = false;
+  });
 
   $('setup-xtts').addEventListener('click', async () => {
     $('setup-xtts').disabled = true;

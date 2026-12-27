@@ -93,3 +93,13 @@ button.danger { background: #ffe1e1; border-color: #e7a8a8; color: #7a1e1e; }
 }
 .ok { color: #1c7a45; font-weight: 600; }
 .err { color: #b3261e; font-weight: 600; }
+
+/* v5.5.16 engine probe display */
+.probe { margin-top: 8px; }
+.probe-pre {
+  white-space: pre-wrap; word-break: break-word; max-height: 140px;
+  overflow: auto; font-size: 11px; line-height: 1.45; margin-top: 6px;
+  padding: 7px 9px; border-radius: 8px;
+  background: rgba(61, 36, 54, .06); border: 1px solid rgba(61, 36, 54, .14);
+}
+.probe-pre.err { border-color: rgba(190, 24, 93, .45); }

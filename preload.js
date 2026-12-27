@@ -29,6 +29,7 @@ contextBridge.exposeInMainWorld('mocha', {
   // v5.1 Voice Lab (XTTS cloned voice, consented profiles)
   voiceLabStatus: () => ipcRenderer.invoke('mocha:voice-lab-status'),
   voiceLabSetup: (opts) => ipcRenderer.invoke('mocha:voice-lab-setup', opts),
+  voiceLabProbe: () => ipcRenderer.invoke('mocha:voice-lab-probe'),
   voiceLabCreateProfile: (payload) => ipcRenderer.invoke('mocha:voice-lab-create-profile', payload),
   voiceLabSetActive: (payload) => ipcRenderer.invoke('mocha:voice-lab-set-active', payload),
   voiceLabDeleteProfile: (payload) => ipcRenderer.invoke('mocha:voice-lab-delete-profile', payload),

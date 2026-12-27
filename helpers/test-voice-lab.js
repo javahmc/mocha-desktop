@@ -243,6 +243,13 @@ async function main() {
     const probed = await lab4.probeXtts();
     ok(probed === true && lab4.effectiveInstalled() === true,
       'import probe detects the manual install');
+    const st4 = lab4.status();
+    ok(/mocha-xtts-ok/.test(st4.xttsProbeStdout || ''),
+      'probe stdout is exposed in status (Engine card shows it)');
+    ok(st4.xttsProbeAt > 0 && st4.xttsProbeError === undefined,
+      'probe timestamp recorded, no error on pass');
+    ok(/probe: OK/.test(lab4.setupLogTail(40)),
+      'probe result written to setup-xtts.log');
     ok(fs.existsSync(path.join(xtts3, 'installed.json')),
       'probe self-heals the installed.json marker');
     ok(lab4.status().xttsInstalled === true, 'status reports installed after probe');
@@ -284,6 +291,11 @@ async function main() {
     ok(calls4.some((c) => String(c).includes('powershell')),
       'failed probe -> installer script runs');
     ok(sres3.ok === false, 'script "success" without imports still not ready');
+    const st5 = lab5.status();
+    ok(/exit 1/.test(st5.xttsProbeError || ''),
+      'probe failure reason exposed in status (UI shows the real error)');
+    ok(/probe: FAILED/.test(lab5.setupLogTail(40)),
+      'probe failure written to setup-xtts.log');
     lab5.dispose();
     fs.rmSync(tmp4, { recursive: true, force: true });
   }

@@ -20,8 +20,14 @@
     <section id="engine-card" class="card">
       <h2>Engine</h2>
       <div id="engine-status">Checking…</div>
+      <div id="probe-box" class="probe" hidden>
+        <div id="probe-result"></div>
+        <pre id="probe-out" class="probe-pre" hidden></pre>
+        <pre id="probe-err" class="probe-pre err" hidden></pre>
+      </div>
       <div class="row">
         <button id="setup-xtts" type="button">Set up XTTS (~5GB once)</button>
+        <button id="probe-xtts" type="button">Re-run engine probe</button>
       </div>
       <div id="setup-progress" class="progress" hidden>
         <div id="setup-bar"></div>

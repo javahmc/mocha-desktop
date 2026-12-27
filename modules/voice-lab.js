@@ -136,6 +136,23 @@ function createVoiceLab(opts) {
 
   const labDir = path.join(userDataDir, 'voice-lab');
   const profilesDir = path.join(labDir, 'profiles');
+  // v5.5.16: one factory-level log for setup AND readiness probes.
+  // The v5.5.13 diagnostic bundle contained ZERO probe entries because
+  // the probe never wrote anything — a silent probe is undiagnosable.
+  const setupLogPath = path.join(labDir, 'setup-xtts.log');
+  function labLog(line) {
+    try {
+      fs.mkdirSync(labDir, { recursive: true });
+      fs.appendFileSync(setupLogPath,
+        '[' + new Date().toISOString() + '] ' + line + '\n');
+    } catch (_) { /* logging must never break the lab */ }
+  }
+  function setupLogTail(n) {
+    try {
+      const lines = fs.readFileSync(setupLogPath, 'utf8').split('\n');
+      return lines.slice(-(n || 40)).join('\n');
+    } catch (_) { return ''; }
+  }
 
   // v5.5.11 userData divergence: Electron's userData root differs by
   // build flavour (installed productName "MochaDesktop" vs portable /
@@ -362,6 +379,10 @@ function createVoiceLab(opts) {
   // (worker, status, tray) agrees.
   let xttsProbe = null;        // null = unknown, true/false = probed
   let xttsProbePromise = null;
+  let xttsProbeError = '';     // v5.5.16: failure reason, surfaced in status + bundle
+  let xttsProbeAt = 0;
+  let xttsProbeStdout = '';    // v5.5.16: shown verbatim in the Engine card
+  let xttsProbeStderr = '';
   function healMarker() {
     try {
       fs.mkdirSync(xttsDir, { recursive: true });
@@ -372,37 +393,69 @@ function createVoiceLab(opts) {
       }, null, 2));
     } catch (_) { /* marker is a cache; probe result still counts */ }
   }
-  function probeXtts() {
-    if (xttsProbe !== null) return Promise.resolve(xttsProbe);
-    if (xttsProbePromise) return xttsProbePromise;
+  function probeXtts(force) {
+    if (!force && xttsProbe !== null) return Promise.resolve(xttsProbe);
+    if (!force && xttsProbePromise) return xttsProbePromise;
+    if (force) { xttsProbe = null; xttsProbeError = ''; }
     xttsProbePromise = new Promise((resolve) => {
       let done = false;
-      const finish = (v) => {
+      const finish = (v, reason) => {
         if (done) return;
         done = true;
         xttsProbe = v;
-        if (v) healMarker();
+        xttsProbeAt = Date.now();
+        if (v) {
+          xttsProbeError = '';
+          healMarker();
+          labLog('probe: OK — TTS + torch importable, engine READY '
+            + '(marker healed; cached setup state invalidated)');
+          // Invalidate any cached setup state in open windows: the
+          // engine is ready NOW, whatever a stale status said before.
+          reportProgress({ phase: 'done', pct: 100,
+            label: 'XTTS ready — detected your existing install' });
+          try { send('mocha:voice-lab-config', { refreshStatus: true }); } catch (_) {}
+        } else {
+          xttsProbeError = reason || 'import test failed';
+          labLog('probe: FAILED — ' + xttsProbeError);
+        }
         resolve(v);
       };
-      if (!fs.existsSync(pythonExe)) return finish(false);
+      if (!fs.existsSync(pythonExe)) {
+        return finish(false, 'xtts python not found at the expected path');
+      }
+      labLog('probe: running import test (import TTS, torch)…');
       let proc;
       try {
         proc = spawnImpl(pythonExe,
           ['-c', 'import TTS, torch; print("mocha-xtts-ok")'],
           { windowsHide: true });
-      } catch (_) { return finish(false); }
+      } catch (err) {
+        return finish(false, 'spawn failed: ' + String(err && err.message || err));
+      }
       let out = '';
+      let errTail = '';
       const timer = setTimeout(() => {
         try { proc.kill(); } catch (_) {}
-        finish(false);
+        finish(false, 'import test timed out after 90s');
       }, 90000);
       if (timer.unref) timer.unref();
-      if (proc.stdout) proc.stdout.on('data', (d) => { out += d; });
-      if (proc.stderr) proc.stderr.on('data', () => {});
-      proc.on('error', () => { clearTimeout(timer); finish(false); });
+      if (proc.stdout) proc.stdout.on('data', (d) => {
+        out += d;
+        xttsProbeStdout = out.slice(-400);
+      });
+      if (proc.stderr) proc.stderr.on('data', (d) => {
+        errTail = (errTail + d).split('\n').slice(-6).join('\n');
+        xttsProbeStderr = errTail.slice(-800);
+      });
+      proc.on('error', (err) => {
+        clearTimeout(timer);
+        finish(false, 'spawn error: ' + String(err && err.message || err));
+      });
       proc.on('close', (code) => {
         clearTimeout(timer);
-        finish(code === 0 && out.includes('mocha-xtts-ok'));
+        if (code === 0 && out.includes('mocha-xtts-ok')) return finish(true);
+        finish(false, 'exit ' + code + (errTail.trim()
+          ? ' — ' + errTail.trim().split('\n').slice(-2).join(' | ') : ''));
       });
     });
     return xttsProbePromise;
@@ -419,6 +472,11 @@ function createVoiceLab(opts) {
       enabled: cfg('voiceLabEnabled', true) !== false,
       xttsInstalled: effectiveInstalled(),
       xttsProbed: xttsProbe,
+      xttsProbeError: xttsProbeError || undefined,
+      xttsProbeAt: xttsProbeAt || undefined,
+      xttsProbeStdout: xttsProbeStdout || undefined,
+      xttsProbeStderr: xttsProbeStderr || undefined,
+      xttsProbeRunning: !!xttsProbePromise && xttsProbe === null,
       xttsDir,
       workerReady: !!(worker && worker.ready),
       workerDevice: worker && worker.ready ? worker.device : null,
@@ -486,14 +544,7 @@ function createVoiceLab(opts) {
       // v5.5.11: log EVERY line the setup subprocess prints (not just the
       // MOCHA_* protocol lines) to voice-lab/setup-xtts.log — when a step
       // hangs, the log shows exactly which command it was sitting on.
-      const logPath = path.join(labDir, 'setup-xtts.log');
-      const logLine = (line) => {
-        try {
-          fs.mkdirSync(labDir, { recursive: true });
-          fs.appendFileSync(logPath,
-            '[' + new Date().toISOString() + '] ' + line + '\n');
-        } catch (_) { /* logging must never break setup */ }
-      };
+      const logLine = labLog;
       logLine('--- setup started (script: ' + setupScript + ') ---');
       let tail = '';
       let maxPct = 0;
@@ -795,6 +846,11 @@ function createVoiceLab(opts) {
   function registerIpc(ipcMain, hooks) {
     const h = hooks || {};
     ipcMain.handle('mocha:voice-lab-status', () => status());
+    ipcMain.handle('mocha:voice-lab-probe', async () => {
+      await probeXtts(true);
+      if (h.onStatusChanged) h.onStatusChanged();
+      return status();
+    });
     ipcMain.handle('mocha:voice-lab-setup', async (_e, payload) => {
       const res = await setup({ force: !!(payload && payload.force) });
       if (h.onStatusChanged) h.onStatusChanged();
@@ -846,10 +902,19 @@ function createVoiceLab(opts) {
     worker = null;
   }
 
+  // v5.5.16: probe EAGERLY at creation — the engine's real state must be
+  // known within seconds of launch, not whenever some window happens to
+  // poll status. (v5.5.13's bundle showed zero probe attempts because
+  // the probe only started lazily and logged nothing.)
+  if (platform === 'win32' && !xttsInstalled() && fs.existsSync(pythonExe)) {
+    labLog('probe: eager startup probe scheduled');
+    probeXtts();
+  }
+
   return { status, setup, synthesize, pregenerate, createProfile,
     setActiveProfile, deleteProfile, listProfiles, activeProfile,
     xttsInstalled, probeXtts, effectiveInstalled, adoptLegacyProfiles,
-    registerIpc, dispose,
+    setupLogTail, registerIpc, dispose,
     dirs: { labDir, profilesDir, xttsDir } };
 }
 
