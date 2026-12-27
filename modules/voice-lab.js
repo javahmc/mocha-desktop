@@ -889,6 +889,15 @@ function createVoiceLab(opts) {
     ipcMain.handle('mocha:voice-lab-pregenerate', (_e, payload) =>
       pregenerate(payload && payload.lines, payload && payload.profileId));
     ipcMain.handle('mocha:voice-lab-open', () => {
+      // Coffee's spec, literally: "just make it check the folder first
+      // before installing." Opening the Voice Lab ALWAYS re-tests the
+      // existing xtts python (import TTS + torch) before anything else —
+      // pass = setup complete, no downloads, no bootstrap. A previous
+      // failure is re-probed too (he may have fixed things by hand).
+      if (!xttsInstalled()) {
+        labLog('probe: Voice Lab opened — check-first probe');
+        probeXtts(xttsProbe === false);
+      }
       if (h.openWindow) h.openWindow();
       return { ok: true };
     });
