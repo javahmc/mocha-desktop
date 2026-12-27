@@ -737,6 +737,23 @@ window.mocha.on('mocha:layout', applyLayout);
 /* v5.5 mechanic update mode */
 window.mocha.on('mocha:update-state', (u) => {
   const panel = $('update-panel'); const mech = $('mechanic');
+  // Unmissable top progress bar: visible even with the bubble closed.
+  const topBar = $('update-progress-top');
+  if (topBar && u) {
+    if (u.status === 'downloading') {
+      const pct = Math.max(0, Math.min(100, Math.round(u.percent || 0)));
+      topBar.hidden = false;
+      $('update-progress-fill').style.width = pct + '%';
+      $('update-progress-label').textContent = '🔧 updating to v' + (u.version || '') + '… ' + pct + '%';
+    } else if (u.status === 'ready') {
+      topBar.hidden = false;
+      $('update-progress-fill').style.width = '100%';
+      $('update-progress-label').textContent = '✅ update ready — restarting soon…';
+      setTimeout(() => { topBar.hidden = true; }, 12000);
+    } else if (u.status === 'up-to-date' || u.status === 'error' || u.status === 'idle') {
+      topBar.hidden = true;
+    }
+  }
   if (!panel || !u) return;
   const typing = document.activeElement === promptEl && promptEl.value.trim();
   if (u.status === 'downloading') {

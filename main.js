@@ -309,7 +309,7 @@ function initDiagnostics() {
   process.on('uncaughtException', (err) => {
     logger.error('main', 'uncaughtException: ' + (err && err.stack || err));
     // Watchdog: relaunch once with backoff marker, then exit clean-ish.
-    if (prev.crashCount < 3) { try { app.relaunch(); } catch (_) {} }
+    if (prev.crashCount < 3) { markRestarting(); try { app.relaunch(); } catch (_) {} }
     teardownAll(); app.exit(1);
   });
   process.on('unhandledRejection', (err) => {
@@ -2634,7 +2634,13 @@ function teardownAll() {
   if (dndTickTimer) { clearInterval(dndTickTimer); dndTickTimer = null; }
   try { fs.unwatchFile(repliesPath()); } catch (_) {}
   globalShortcut.unregisterAll();
-  updater.dispose(); // pauses update checks; partial downloads resume next launch
+  // Release the system-audio loopback before windows die so a successor
+  // instance never inherits a held capture endpoint ("capture denied").
+  if (win && !win.isDestroyed()) {
+    try { win.webContents.send('mocha:music', { action: 'stop', persist: false }); } catch (_) {}
+  }
+  clearInstancePid();
+    updater.dispose(); // pauses update checks; partial downloads resume next launch
   childRegistry.killAllSync(); // XTTS/Piper/whisper/probes: whole tree, verified empty
   if (logger) logger.info('app', 'clean shutdown');
   if (sessionMark) sessionMark.markClean();
@@ -2648,6 +2654,7 @@ function teardownAll() {
 /* quitApp/restartApp/teardownAll defined in v5.4 lifecycle block above. */
 function restartApp() {
   flushAllSync();
+  markRestarting();
   app.relaunch();
   quitApp();
 }
@@ -3420,6 +3427,101 @@ ipcMain.handle('mocha:setup-status', async () => {
   return { bridgeReady, spaceUrl: config.spaceUrl };
 });
 
+
+/* ---------- cross-scope single-instance guard (v5.5.7) ----------
+ * Electron's requestSingleInstanceLock is scoped to userData. An older
+ * build running under the legacy %APPDATA%\\mocha-desktop folder (or a
+ * portable copy beside the installed one) is invisible to it — after the
+ * v5.5.4 auto-restart TWO Mochas ran at once (one holding the system
+ * audio loopback, hence the other's "capture denied"). PID marker files
+ * in BOTH folders close the gap for every build combination. */
+function instancePidDirs() {
+  const dirs = [];
+  try { dirs.push(userDataDir()); } catch (_) {}
+  try {
+    if (process.platform === 'win32' && process.env.APPDATA) {
+      const legacy = path.join(process.env.APPDATA, 'mocha-desktop');
+      if (!dirs.includes(legacy)) dirs.push(legacy);
+    }
+  } catch (_) {}
+  return dirs;
+}
+function pidAlive(pid) {
+  if (!pid || pid === process.pid) return false;
+  try { process.kill(pid, 0); return true; }
+  catch (e) { return !!(e && e.code === 'EPERM'); }
+}
+function foreignInstancePid() {
+  for (const d of instancePidDirs()) {
+    try {
+      const raw = fs.readFileSync(path.join(d, 'instance.pid'), 'utf8').trim();
+      const pid = parseInt(raw, 10);
+      if (pidAlive(pid)) return pid;
+    } catch (_) {}
+  }
+  return 0;
+}
+function writeInstancePid() {
+  for (const d of instancePidDirs()) {
+    try {
+      if (!fs.existsSync(d)) continue; // never create the legacy dir fresh
+      fs.writeFileSync(path.join(d, 'instance.pid'), String(process.pid));
+    } catch (_) {}
+  }
+}
+function clearInstancePid() {
+  for (const d of instancePidDirs()) {
+    try {
+      const f = path.join(d, 'instance.pid');
+      if (fs.readFileSync(f, 'utf8').trim() === String(process.pid)) fs.unlinkSync(f);
+    } catch (_) {}
+  }
+}
+function markRestarting() {
+  try { fs.writeFileSync(path.join(userDataDir(), 'restarting.flag'), String(Date.now())); } catch (_) {}
+}
+function restartingFresh() {
+  try {
+    const t = parseInt(fs.readFileSync(path.join(userDataDir(), 'restarting.flag'), 'utf8').trim(), 10);
+    return Date.now() - t < 30000;
+  } catch (_) { return false; }
+}
+function clearRestarting() {
+  try { fs.unlinkSync(path.join(userDataDir(), 'restarting.flag')); } catch (_) {}
+}
+function requestSummon() {
+  for (const d of instancePidDirs()) {
+    try { if (fs.existsSync(d)) fs.writeFileSync(path.join(d, 'summon.request'), String(Date.now())); } catch (_) {}
+  }
+}
+const sleepMs = (ms) => new Promise((r) => setTimeout(r, ms));
+async function settleForeignInstance() {
+  // Called first inside whenReady. If another Mocha is alive:
+  //  - a restart/update handoff is in flight (fresh flag): wait for the
+  //    old process to die, then take over;
+  //  - otherwise: summon her and exit — never two pets.
+  let foreign = foreignInstancePid();
+  if (!foreign) { writeInstancePid(); return true; }
+  if (restartingFresh()) {
+    for (let i = 0; i < 50 && foreign; i++) { await sleepMs(500); foreign = foreignInstancePid(); }
+    clearRestarting();
+    if (!foreign) { writeInstancePid(); return true; }
+  }
+  requestSummon();
+  app.exit(0);
+  return false;
+}
+function watchSummonRequests() {
+  for (const d of instancePidDirs()) {
+    const f = path.join(d, 'summon.request');
+    try {
+      fs.watchFile(f, { interval: 1500 }, () => {
+        if (fs.existsSync(f)) { try { fs.unlinkSync(f); } catch (_) {} showPet(); }
+      });
+    } catch (_) {}
+  }
+}
+
 /* ---------- app lifecycle ---------- */
 const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) {
@@ -3428,7 +3530,11 @@ if (!gotLock) {
 } else {
   app.on('second-instance', () => { showPet(); });
 
-  app.whenReady().then(() => {
+  app.whenReady().then(async () => {
+    // Cross-scope guard first: a foreign Mocha (legacy userData build or
+    // portable twin) means wait-for-handoff or summon-and-exit.
+    if (!(await settleForeignInstance())) return;
+    watchSummonRequests();
     initDiagnostics();
     loadConfig();
     initLocalModules();
@@ -3462,9 +3568,27 @@ if (!gotLock) {
     }, 60000);
     updater.init({
       app,
+      onBeforeInstall: () => { markRestarting(); teardownAll(); },
       getConfig: () => config,
       say: (text) => send('mocha:quip', text),
       onState: (s) => {
+        // Tray tooltip mirrors download progress (throttled to 5% steps)
+        // so progress is visible even when the pet is hidden.
+        try {
+          if (tray && !tray.isDestroyed()) {
+            if (s.status === 'downloading') {
+              const pct = Math.round(s.percent || 0);
+              if (pct !== (settleForeignInstance._lastTipPct || -1) && pct % 5 === 0) {
+                settleForeignInstance._lastTipPct = pct;
+                tray.setToolTip('Mocha ☕️ — updating to v' + (s.version || '') + '… ' + pct + '%');
+              }
+            } else if (s.status === 'ready') {
+              tray.setToolTip('Mocha ☕️ — update v' + (s.version || '') + ' ready (restart to install)');
+            } else if (s.status === 'up-to-date' || s.status === 'idle') {
+              tray.setToolTip('Mocha ☕️ — click to show/hide, right-click for menu');
+            }
+          }
+        } catch (_) {}
         refreshTrayMenu();
         send('mocha:update-state', { ...s, quiet: quietMode(),
           busy: pending.size > 0 });

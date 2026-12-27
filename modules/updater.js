@@ -65,6 +65,10 @@ async function check(manual) {
 
 function restartToUpdate() {
   if (autoUpdater && state.status === 'ready') {
+    // Kill the old instance completely (child tree, capture, tray, lock
+    // markers) BEFORE the installer relaunches her — v5.5.4 left the old
+    // process alive beside the new one.
+    if (opts.onBeforeInstall) { try { opts.onBeforeInstall(); } catch (_) {} }
     autoUpdater.quitAndInstall(false, true);
     return true;
   }

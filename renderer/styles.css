@@ -517,3 +517,12 @@ button:active { transform: scale(.95); }
   display: block; margin-top: 5px; font-size: 11px; padding: 2px 8px;
   border-radius: 999px; border: 1px solid #f472b6; background: #fff; color: #be185d; cursor: pointer;
 }
+
+/* Update progress: slim bar pinned to the top of the pet window, always
+   visible while an update downloads (bubble open or not). */
+#update-progress-top { position: fixed; top: 0; left: 0; right: 0; z-index: 60;
+  background: rgba(24,10,20,.88); padding: 5px 8px 7px; border-bottom: 1px solid #db2777; }
+#update-progress-label { font-size: 11px; font-weight: 700; color: #ffd7ec; margin-bottom: 4px; }
+#update-progress-track { height: 8px; border-radius: 999px; background: rgba(255,255,255,.18); overflow: hidden; }
+#update-progress-fill { height: 100%; width: 0%; border-radius: 999px;
+  background: linear-gradient(90deg, #f472b6, #db2777); transition: width .3s ease; }
