@@ -22,11 +22,10 @@ const CLIPS = {
   'dance-slow': 'dance-slow.webm', // <90 sway/groove
   'dance-mid': 'dance-fluid.webm',  // 90-125 bounce: fluid video dance
   // v5.5.25: turn-around variant (mid tier rotation — see
-  // onDanceStart): she turns around, and the boomerang loop is
-  // ONLY the three-quarter look-back segment (~1.9s–2.9s, face
-  // visible over her shoulder, hip sway — Coffee marked it
-  // himself from a screen recording; NOT the fully back-facing
-  // stretch that follows it).
+  // onDanceStart). FINAL loop spec (Coffee-locked): the
+  // boomerang groove is source frames 46–65 (1.92s–2.71s)
+  // of the turnaround clip — from his hand-picked pose at
+  // frame 46 to the hip-pop landing at frame 65.
   'dance-turn': 'dance-turn.webm',
   'dance-fast': 'dance-fluid.webm', // >125 hype/jump: CSS variant until Studio render assigned
   // v5.5.22 phone check (30-min long idle): intro (pocket → phone up),
@@ -177,8 +176,8 @@ const GROOVE_LOOPS = {
   'dance-fluid.webm': { intro: 'dance-intro.webm', groove: 'dance-groove.webm' },
   // v5.5.25: signature slow-tier dance (body rolls/sways).
   'dance-slow.webm': { intro: 'dance-slow-intro.webm', groove: 'dance-slow-groove.webm' },
-  // v5.5.25: turn-around variant — the groove is ONLY the
-  // three-quarter look-back segment (~1.9s–2.9s), boomeranged.
+  // v5.5.25: turn-around variant — groove = boomerang of
+  // source frames 46–65 (Coffee's locked final window).
   'dance-turn.webm': { intro: 'dance-turn-intro.webm', groove: 'dance-turn-groove.webm' },
   // v5.5.25: outfit dances get the same boomerang treatment where
   // the motion suits it (groove/bounce motion — all five shipped

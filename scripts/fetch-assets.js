@@ -113,6 +113,23 @@ if (fs.existsSync(clipsDir)) {
   }
 }
 
+// v6.0.0 extras overlay (extras-pack/): Release B animation clips
+// (outfit dances/idles + boomerangs, signature idle pool, phone segments,
+// fourth-wall set, app-peek, slow + turnaround tiers), layered after the
+// clips overlay so the frequently-updated base pack stays untouched.
+const extrasDir = path.join(root, 'extras-pack');
+if (fs.existsSync(extrasDir)) {
+  const eparts = fs.readdirSync(extrasDir).filter((f) => f.includes('.b64')).sort();
+  if (eparts.length) {
+    const eb64 = eparts.map((f) => fs.readFileSync(path.join(extrasDir, f), 'utf8'))
+      .join('\n').split('\n').filter((l) => !l.startsWith('#')).join('')
+      .replace(/\s+/g, '');
+    const ezip = Buffer.from(eb64, 'base64');
+    const en = extractZip(ezip, root);
+    console.log('[fetch-assets] extras-pack overlay extracted', en, 'files');
+  }
+}
+
 const missing = required.filter((x) => !fs.existsSync(path.join(assetsDir, x)) ||
   fs.statSync(path.join(assetsDir, x)).size === 0);
 if (missing.length) {
