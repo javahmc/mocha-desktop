@@ -185,4 +185,17 @@ const baseConfetti = styles.slice(styles.indexOf('#dance-confetti {'),
 ok(!/radial-gradient\(circle/.test(baseConfetti) && /radial-gradient\(ellipse/.test(baseConfetti),
   'default backdrop is a soft gradient, no dot pattern');
 
+/* ---------------- walk cycle (static) ---------------- */
+console.log('walk cycle (static)');
+ok(/id="walk-cycle"/.test(read('renderer/index.html')), 'walk-cycle img in stage markup');
+ok(/assetUrl\('walk-anim\.webp'\)/.test(rsrc), 'renderer loads walk-anim.webp');
+ok(/walkEl\.hidden = !\(walking && walkEl\.dataset\.ok === '1'\)/.test(rsrc),
+  'walk cycle shows only while walking and only if art loaded');
+ok(/#stage\.walking #still/.test(styles) && !/@keyframes walkbob/.test(styles),
+  'walkbob CSS replaced by the real frames');
+ok(/#stage\.flipped #walk-cycle \{ transform: scaleX\(-1\); \}/.test(styles),
+  'walk cycle mirrors when walking left');
+ok(/no-walk-art/.test(rsrc) && /no-walk-art/.test(styles),
+  'missing walk art falls back to the still (no invisible Mocha)');
+
 console.log('\nidle-anim: ' + passed + ' checks passed');

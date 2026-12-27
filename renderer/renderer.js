@@ -65,6 +65,7 @@ const statusEl = $('status-line');
 const promptEl = $('prompt');
 const sendBtn = $('send');
 const stillEl = $('still');
+const walkEl = $('walk-cycle');
 const zzzEl = $('zzz');
 const stateDot = $('state-dot');
 const videos = [$('video-a'), $('video-b')];
@@ -852,6 +853,14 @@ document.addEventListener('contextmenu', (e) => {
     } else { stillEl.style.visibility = 'hidden'; } // never broken-image icon
   };
   stillEl.src = init.stillDataUrl || assetUrl('mocha-still.webp');
+  if (walkEl) { // v5.5.11 walk cycle (ships in clips-pack overlay)
+    walkEl.onload = () => { walkEl.dataset.ok = '1'; };
+    walkEl.onerror = () => { // no art: stage keeps the still while walking
+      walkEl.hidden = true;
+      stageEl.classList.add('no-walk-art');
+    };
+    walkEl.src = assetUrl('walk-anim.webp');
+  }
   if (init.layout) applyLayout(init.layout);
   if (window.ResizeObserver) {
     new ResizeObserver(() => {
@@ -1040,7 +1049,11 @@ window.mocha.on('mocha:watch', (payload) => {
 });
 window.mocha.on('mocha:behavior', ({ flip, walking }) => {
   if (typeof flip === 'boolean') stageEl.classList.toggle('flipped', flip);
-  if (typeof walking === 'boolean') stageEl.classList.toggle('walking', walking);
+  if (typeof walking === 'boolean') {
+    stageEl.classList.toggle('walking', walking);
+    // v5.5.11: real walk-cycle frames while wandering (replaces walkbob).
+    if (walkEl) walkEl.hidden = !(walking && walkEl.dataset.ok === '1');
+  }
 });
 function reportTyping() {
   window.mocha.typing(document.activeElement === promptEl, !!promptEl.value.trim());
