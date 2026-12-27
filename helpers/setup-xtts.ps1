@@ -63,7 +63,7 @@ try {
     Report 2 'Downloading full Python 3.11 (NuGet, with headers)…'
     $pyZip = Join-Path $InstallDir 'python-nuget.zip'
     $pyTmp = Join-Path $InstallDir 'python-nuget-tmp'
-    Invoke-WebRequest -UseBasicParsing `
+    Invoke-WebRequest -UseBasicParsing -TimeoutSec 120 `
       -Uri 'https://www.nuget.org/api/v2/package/python/3.11.9' `
       -OutFile $pyZip
     Report 5 'Extracting Python (preserving installed packages)…'
@@ -103,15 +103,30 @@ try {
   }
 
   # ---- 2. pip ---------------------------------------------------------
+  # v5.5.11: detect pip by asking Python itself (`python -m pip`), not by
+  # looking for Scripts\pip.exe — pip can be fully installed (module in
+  # site-packages, e.g. via ensurepip) while that exe check misleads, and
+  # the old flow then sat on an unbounded get-pip.py download at 8%
+  # forever. Every web request in this step now has a hard timeout: a
+  # stalled network must produce a visible error, never an infinite 8%.
   Report 8 'Bootstrapping pip…'
   $getPip = Join-Path $InstallDir 'get-pip.py'
-  if (-not (Test-Path (Join-Path $pythonDir 'Scripts\pip.exe'))) {
-    & $pythonExe -m ensurepip --upgrade 2>$null | Out-Null
+  function Test-Pip {
+    & $pythonExe -m pip --version 2>$null | Out-Null
+    return ($LASTEXITCODE -eq 0)
   }
-  if (-not (Test-Path (Join-Path $pythonDir 'Scripts\pip.exe'))) {
-    Invoke-WebRequest -UseBasicParsing -Uri 'https://bootstrap.pypa.io/get-pip.py' -OutFile $getPip
-    & $pythonExe $getPip --no-warn-script-location | Out-Null
-    Remove-Item $getPip -Force -ErrorAction SilentlyContinue
+  if (Test-Pip) {
+    $pipVer = (& $pythonExe -m pip --version 2>$null | Select-Object -First 1)
+    Report 10 "pip already installed ($pipVer) — skipping bootstrap"
+  } else {
+    & $pythonExe -m ensurepip --upgrade 2>$null | Out-Null
+    if (-not (Test-Pip)) {
+      Invoke-WebRequest -UseBasicParsing -TimeoutSec 60 -Uri 'https://bootstrap.pypa.io/get-pip.py' -OutFile $getPip
+      & $pythonExe $getPip --no-warn-script-location | Out-Null
+      Remove-Item $getPip -Force -ErrorAction SilentlyContinue
+    }
+    if (-not (Test-Pip)) { throw 'pip bootstrap failed (see setup-xtts.log)' }
+    Report 10 'pip bootstrapped'
   }
   # v5.5: no pip self-upgrade on re-runs (avoids surprise re-downloads)
 

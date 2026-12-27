@@ -167,6 +167,48 @@ async function main() {
   ok(pre.ok && pre.done === 2 && pre.total === 2,
     'pregenerate dedupes and caches the bank');
 
+  console.log('setup bootstrap watchdog (v5.5.11)');
+  ok(_test.BOOTSTRAP_MAX_PCT === 8 && _test.BOOTSTRAP_STALL_MS === 120000,
+    'watchdog constants: bootstrap pct <= 8, 120s stall');
+  {
+    // A setup process that reports 8% then goes silent forever (the live
+    // bug: pip already installed, UI parked at "Bootstrapping pip… 8%").
+    const tmp2 = fs.mkdtempSync(path.join(os.tmpdir(), 'mocha-voicelab-stall-'));
+    let killed = false;
+    const stallSpawn = () => {
+      const proc = new EventEmitter();
+      proc.stdout = new EventEmitter();
+      proc.stderr = new EventEmitter();
+      proc.kill = () => { killed = true; };
+      setImmediate(() => {
+        proc.stdout.emit('data', Buffer.from(
+          'MOCHA_PROGRESS|8|Bootstrapping pip…\r\nsome pip noise line\r\n'));
+      });
+      return proc; // never emits 'close'
+    };
+    const lab3 = createVoiceLab({
+      userDataDir: tmp2,
+      getConfig: () => ({}),
+      setConfig: () => {},
+      send: () => {},
+      spawnImpl: stallSpawn,
+      platform: 'win32',
+      helpersDir: path.join(__dirname),
+    });
+    const keepAlive = setInterval(() => {}, 100); // watchdog is unref'd
+    const sres = await lab3.setup({ stallMs: 250 });
+    clearInterval(keepAlive);
+    ok(sres.ok === false && sres.stalled === true,
+      'silent bootstrap is killed and reported as stalled');
+    ok(killed, 'watchdog killed the hung setup process');
+    const logTxt = fs.readFileSync(
+      path.join(tmp2, 'voice-lab', 'setup-xtts.log'), 'utf8');
+    ok(/Bootstrapping pip/.test(logTxt) && /some pip noise line/.test(logTxt),
+      'ALL setup subprocess output landed in setup-xtts.log');
+    lab3.dispose();
+    fs.rmSync(tmp2, { recursive: true, force: true });
+  }
+
   console.log('delete removes everything');
   res = lab2.deleteProfile(id);
   ok(res.ok && !fs.existsSync(path.join(tmp, 'voice-lab', 'profiles', id)),

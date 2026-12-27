@@ -22,7 +22,12 @@ const SCENES = [
   { id: 'beach',   name: 'Beach Sunset',       file: 'ambient-beach.webp',   video: 'ambient-beach.mp4',   kb: 'kb-left', day: 4, night: 2 },
   { id: 'study',   name: 'Lofi Study Desk',    file: 'ambient-study.webp',   video: 'ambient-study.mp4',   kb: 'kb-zoom', day: 3, night: 3 },
   // v5.3 music super-idle hero dance: weight 0 = mood-only, never random.
-  { id: 'danceroom', name: 'Dance Room ♪',    file: 'ambient-bedroom.webp', video: '', kb: '', day: 2, night: 3 },
+  // v5.5.11: the Dance Room gets its OWN background slot —
+  // assets/ambient/ambient-danceroom.webp (dedicated high-rise night art,
+  // generated separately and dropped into that exact path). Until the
+  // file exists it falls back to the bedroom art; resolveDanceRoomArt()
+  // probes for it and swaps live the moment it appears.
+  { id: 'danceroom', name: 'Dance Room ♪',    file: 'ambient-bedroom.webp', filePref: 'ambient-danceroom.webp', video: '', kb: '', day: 2, night: 3 },
 ];
 
 const prefs = {
@@ -119,9 +124,6 @@ function sceneMedia(scene) {
     const blink = document.createElement('div');
     blink.className = 'cheeks-blink';
     wrap.appendChild(blink);
-    // Eye tracking lives in #eye-overlay (top of #stage) — see the
-    // eye-tracking section below. Dots inside this layer get painted
-    // over by the scene video / GL canvas (the v5.5.7 bug).
   }
   if (scene.video) {
     const vid = document.createElement('video');
@@ -145,9 +147,28 @@ function sceneMedia(scene) {
   return wrap;
 }
 
+/* v5.5.11: probe for the Dance Room's dedicated background
+ * (assets/ambient/ambient-danceroom.webp). While it's missing, the scene
+ * keeps the bedroom fallback; the moment the file loads, the scene's art
+ * swaps — including live, if the room is currently on screen. */
+let danceRoomArtResolved = false;
+function resolveDanceRoomArt() {
+  const scene = SCENES.find((s) => s.id === 'danceroom');
+  if (!scene || !scene.filePref || danceRoomArtResolved) return;
+  const probe = new Image();
+  probe.onload = () => {
+    danceRoomArtResolved = true;
+    scene.file = scene.filePref;
+    if (SCENES[currentIdx] === scene) showScene(currentIdx, false);
+  };
+  probe.onerror = () => { /* dedicated art not dropped in yet — fallback stays */ };
+  probe.src = sceneSrc(scene.filePref);
+}
+
 function showScene(idx, announce = true) {
   currentIdx = ((idx % SCENES.length) + SCENES.length) % SCENES.length;
   const scene = SCENES[currentIdx];
+  if (scene.id === 'danceroom') resolveDanceRoomArt();
   prefs.scene = scene.id;
   const next = layers[1 - activeLayer];
   const cur = layers[activeLayer];
@@ -464,7 +485,17 @@ function danceRoomPickClip(bpm) {
 function danceRoomOnMusic(e) {
   const ov = document.querySelector('.layer.visible .danceroom-overlay');
   if (!ov) return;
-  const playing = e && (e.playing || e.bpm);
+  // v5.5.11: the pet's music engine state is authoritative — main relays
+  // {dancing, bpm} from mocha:music-state-report (and once on ambient
+  // load). The room dances exactly when the pet dances; idle sway only
+  // when truly silent. Legacy wallpaper-energy events carry no dancing
+  // flag — fall back to an energy heuristic for those. V key pin wins.
+  let playing;
+  if (e && (typeof e.dancing === 'boolean' || typeof e.playing === 'boolean')) {
+    playing = !!(e.dancing || e.playing);
+  } else {
+    playing = !!(e && typeof e.energy === 'number' && e.energy > 0.05);
+  }
   if (!playing) {
     if (!ov.src.includes('idle.webm')) { ov.src = sceneSrc('../idle.webm'); const pr = ov.play(); if (pr && pr.catch) pr.catch(() => {}); }
     danceRoomTier = '';
@@ -481,53 +512,11 @@ function danceRoomOnMusic(e) {
   if (ov.paused) { const pr = ov.play(); if (pr && pr.catch) pr.catch(() => {}); }
 }
 
-/* ---------- eye tracking (cheeks) — v5.5.10 rebuild ----------
- * v5.5.7 put the pupil dots inside the scene layer BEFORE the scene
- * <video> element, so the video painted over them (classic mode); in GL
- * mode the wallpaper canvas covered the whole DOM layer. The dots now
- * live in #eye-overlay (last child of #stage, z-index 30, above both)
- * and are positioned in px with object-fit:cover math for the
- * 2560x1440 hero art: anchors are dot CENTERS in art space, drift is
- * ~0.55% of the displayed art size toward the cursor. */
-let eyeTarget = { x: 0, y: 0 };
-document.addEventListener('mousemove', (e) => {
-  eyeTarget.x = (e.clientX / Math.max(1, window.innerWidth) - 0.5) * 2;
-  eyeTarget.y = (e.clientY / Math.max(1, window.innerHeight) - 0.5) * 2;
-});
-const PUPIL_ANCHORS = [{ x: 0.518, y: 0.293 }, { x: 0.624, y: 0.318 }];
-const ART_W = 2560, ART_H = 1440;
-function coverBox() {
-  // Classic mode: layers are inset:-3% (a 106% box at -3% offset) and the
-  // art cover-fills them. GL mode: the canvas fills the viewport and
-  // cover-fits the art itself.
-  const gl = !!document.querySelector('#stage.mwgl-active');
-  const bw = gl ? window.innerWidth : window.innerWidth * 1.06;
-  const bh = gl ? window.innerHeight : window.innerHeight * 1.06;
-  const ox = gl ? 0 : -window.innerWidth * 0.03;
-  const oy = gl ? 0 : -window.innerHeight * 0.03;
-  const s = Math.max(bw / ART_W, bh / ART_H);
-  const dw = ART_W * s, dh = ART_H * s;
-  return { x: ox + (bw - dw) / 2, y: oy + (bh - dh) / 2, w: dw, h: dh };
-}
-setInterval(() => {
-  const overlay = $('eye-overlay');
-  if (!overlay) return;
-  const scene = SCENES[currentIdx];
-  const on = !!scene && scene.id === 'cheeks';
-  overlay.style.display = on ? 'block' : 'none';
-  if (!on) return;
-  const box = coverBox();
-  const dots = overlay.querySelectorAll('.pupil');
-  const dx = eyeTarget.x * box.w * 0.0055;
-  const dy = eyeTarget.y * box.h * 0.0055;
-  PUPIL_ANCHORS.forEach((p, i) => {
-    const d = dots[i];
-    if (!d) return;
-    d.style.left = (box.x + p.x * box.w + dx).toFixed(1) + 'px';
-    d.style.top = (box.y + p.y * box.h + dy).toFixed(1) + 'px';
-    d.style.width = (box.w * 0.032).toFixed(1) + 'px';
-  });
-}, 50);
+/* ---------- eye tracking: REMOVED in v5.5.11 ----------
+ * Coffee's verdict after seeing it live: dot pupils render as googly
+ * circles floating on her face — overlays cannot do natural eye
+ * movement. Real eye movement needs the art itself layered/rigged.
+ * Do not re-attempt with dots. (Backlog note in BACKLOG-IDEAS-VERDICTS.md.) */
 
 /* ---------- interaction ---------- */
 function flashHint(text) {

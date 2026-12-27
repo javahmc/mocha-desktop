@@ -662,7 +662,11 @@
             + (typeof p.pct === 'number' && p.pct > 0 && p.pct < 100
               ? ' ' + p.pct + '%' : ''));
         }
-        if (p && p.phase === 'done') refreshStatus();
+        // v5.5.11: main sends phase 'idle' on startup when NO setup is
+        // running — clear the status line so a previous launch's dead
+        // progress ("Bootstrapping pip… 8%") never ghosts the bubble.
+        if (state.setStatus && p && p.phase === 'idle') state.setStatus('');
+        if (p && (p.phase === 'done' || p.phase === 'error')) refreshStatus();
       });
       // Profile just activated: pre-generate the core quip bank so
       // everyday lines are instant cache hits in her real voice.

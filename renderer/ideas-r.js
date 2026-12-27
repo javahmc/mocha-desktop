@@ -15,12 +15,8 @@
  *     that reaches setMessage/showSpeech (renderer.js forwards both to
  *     onText). Applies emo-{hype,love,annoyed,sad,proud} to #stage for
  *     ~3.5s: overlay glyph + filter/animation variant per emotion.
- * 11. Lip-sync — polls the existing voice engines' getState().speaking
- *     (MochaVoice speechSynthesis + mochaVoiceLocal Piper/XTTS) plus
- *     speechSynthesis.speaking every 150ms. While speaking, a mouth
- *     overlay flaps: WebAudio analyser RMS when a DOM <audio> element is
- *     available to tap, otherwise a pseudo-random envelope animation.
- *     Stops (and hides) as soon as no engine reports speaking.
+ * 11. Lip-sync — REMOVED in v5.5.11 (mouth overlay verdict; see the
+ *     section note below). No toggle remains.
  * 4a'. Random eating — renderer interval loop (no main behavior-timer
  *     hook reaches the renderer for this): every 20s it rolls, with a
  *     >=3min cooldown and a random 90–210s target gap, gated on document
@@ -199,11 +195,12 @@
     return false;
   }
 
-  /* ================= 11. Lip-sync ================= */
-  const lip = {
-    raf: 0, active: false, ctx: null, analyser: null, tapped: null,
-    data: null, startedAt: 0,
-  };
+  /* ================= 11. Lip-sync: REMOVED in v5.5.11 =================
+   * Coffee's verdict: the mouth overlay was "just a random circle that
+   * moves" — it never tracked her real mouth. Real lip movement needs
+   * rigged/layered art, not overlays. Do not re-attempt with shapes.
+   * voiceSpeaking() below survives: the eating gate uses it. */
+
   function voiceSpeaking() {
     try {
       if (window.mochaVoiceLocal
@@ -217,80 +214,6 @@
     } catch (_) {}
     return false;
   }
-  // Best-effort WebAudio tap: only for an <audio> element actually in the
-  // DOM (the built-in engines play via detached Audio objects, so in
-  // practice the envelope fallback below is what runs — see report).
-  function tryAnalyser() {
-    const audios = document.querySelectorAll('audio');
-    for (const a of audios) {
-      if (a.dataset.ideasRTapped) return lip.analyser;
-      try {
-        const AC = window.AudioContext || window.webkitAudioContext;
-        if (!AC) return null;
-        if (!lip.ctx) lip.ctx = new AC();
-        const src = lip.ctx.createMediaElementSource(a);
-        lip.analyser = lip.ctx.createAnalyser();
-        lip.analyser.fftSize = 256;
-        lip.data = new Uint8Array(lip.analyser.fftSize);
-        src.connect(lip.analyser);
-        lip.analyser.connect(lip.ctx.destination);
-        a.dataset.ideasRTapped = '1';
-        lip.tapped = a;
-        if (lip.ctx.state === 'suspended') lip.ctx.resume().catch(() => {});
-        return lip.analyser;
-      } catch (_) { return null; }
-    }
-    return null;
-  }
-  function lipLevel(t) {
-    if (lip.analyser && lip.data) {
-      try {
-        lip.analyser.getByteTimeDomainData(lip.data);
-        let sum = 0;
-        for (let i = 0; i < lip.data.length; i += 1) {
-          const v = (lip.data[i] - 128) / 128; sum += v * v;
-        }
-        return Math.min(1, Math.sqrt(sum / lip.data.length) * 3.2);
-      } catch (_) { /* fall through to envelope */ }
-    }
-    // Envelope fallback: layered sines + jitter ≈ speech cadence (8–11Hz).
-    const s = Math.sin(t / 68) * 0.5 + Math.sin(t / 43 + 1.7) * 0.3
-      + Math.sin(t / 121 + 0.4) * 0.2;
-    const gate = Math.sin(t / 340) > -0.55 ? 1 : 0.15; // syllable pauses
-    return Math.max(0.06, (0.55 + s * 0.45) * gate);
-  }
-  function lipFrame(t) {
-    if (!lip.active) return;
-    const mouth = $('lip-mouth');
-    if (mouth) {
-      const level = lipLevel(t);
-      mouth.style.height = (2 + level * 9).toFixed(1) + 'px';
-      mouth.style.transform = 'translateX(-50%) scaleX('
-        + (0.82 + level * 0.36).toFixed(2) + ')';
-    }
-    lip.raf = requestAnimationFrame(lipFrame);
-  }
-  function lipStart() {
-    lip.active = true;
-    lip.startedAt = Date.now();
-    const stage = $('stage'); if (stage) stage.classList.add('lip-syncing');
-    tryAnalyser();
-    cancelAnimationFrame(lip.raf);
-    lip.raf = requestAnimationFrame(lipFrame);
-  }
-  function lipStop() {
-    lip.active = false;
-    cancelAnimationFrame(lip.raf);
-    const stage = $('stage'); if (stage) stage.classList.remove('lip-syncing');
-    const mouth = $('lip-mouth');
-    if (mouth) { mouth.style.height = ''; mouth.style.transform = ''; }
-  }
-  setInterval(() => {
-    const speaking = voiceSpeaking();
-    if (speaking && !lip.active) lipStart();
-    else if (!speaking && lip.active) lipStop();
-  }, 150);
-
   /* ================= 4a'. Random eating ================= */
   const EATS = [
     { prop: '🍜', name: 'ramen', quips: [
@@ -308,7 +231,7 @@
     if (document.hidden) return false;
     if (document.body.classList.contains('perf-mode')) return false;
     if (isDnd() || isBusy()) return false;
-    if (lip.active || voiceSpeaking()) return false;
+    if (voiceSpeaking()) return false;
     const stage = $('stage');
     if (stage && stage.classList.contains('mocha-dancing')) return false;
     if (stage && stage.classList.contains('eating')) return false;

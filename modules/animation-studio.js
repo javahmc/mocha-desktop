@@ -61,7 +61,42 @@ const { execFile } = require('child_process');
 const STUDIO_STATES = [
   'startup', 'idle', 'working', 'dance', 'dance-slow', 'dance-mid', 'dance-fast',
   'drag', 'sleepy', 'milestone', 'custom',
+  // v5.5.11 rarity-weighted idle animation sets: assigning a render to one
+  // of these adds it to that rarity tier of the pet's idle pool.
+  'idle-common', 'idle-uncommon', 'idle-rare',
 ];
+
+/* v5.5.11 idle pool — built-in entries per rarity tier. The pet renderer
+ * (renderer/renderer.js) carries the same table for playback; this copy
+ * feeds the Studio status list so empty tiers are labelled honestly.
+ * Entry kinds: 'clip' = built-in webm; 'overlay' = renderer effect (the
+ * batch-R eating overlay — there is no eating video clip). A Studio
+ * assignment for a tier adds one 'studio' entry to that tier. */
+const IDLE_TIERS = ['common', 'uncommon', 'rare'];
+const IDLE_TIER_WEIGHTS = { common: 70, uncommon: 22, rare: 8 };
+const IDLE_POOL_BUILTINS = {
+  common: [
+    { id: 'builtin-sway', label: 'Idle sway (idle clip)', kind: 'clip', file: 'idle.webm' },
+    { id: 'builtin-stretch', label: 'Stretch (waking clip)', kind: 'clip', file: 'waking.webm' },
+  ],
+  uncommon: [],
+  rare: [
+    { id: 'builtin-dance-burst', label: 'Mini dance burst (dance clip)', kind: 'clip', file: 'dance.webm' },
+    { id: 'builtin-eat', label: 'Snack break (eating overlay)', kind: 'overlay', file: '' },
+  ],
+};
+function idlePoolStatus(assignments) {
+  const a = assignments || {};
+  return IDLE_TIERS.map((tier) => {
+    const entries = IDLE_POOL_BUILTINS[tier].map((e) => ({ ...e, source: 'built-in' }));
+    const asg = a['idle-' + tier];
+    const file = asg && (typeof asg === 'string' ? asg : (asg.file || asg.path));
+    if (file) {
+      entries.push({ id: 'studio-' + tier, label: 'Studio render', kind: 'studio', file, source: 'studio' });
+    }
+    return { tier, weight: IDLE_TIER_WEIGHTS[tier], entries, empty: entries.length === 0 };
+  });
+}
 
 const CONFIG_DEFAULTS = {
   studioComfyUrl: 'http://127.0.0.1:8188',
@@ -207,6 +242,33 @@ const OVERNIGHT_PRESETS = [
       'full body hype dancing, jumping on the beat, arms pumping, locs ' +
       'whipping, jersey club footwork, huge excited grin, confetti energy, ' +
       'fast loopable hype dance cycle'),
+  },
+  {
+    id: 'idle-hair-touch', label: 'Idle (common) — hair touch + sway',
+    state: 'idle-common', preset: 'standard', backend: 'wan', keyBackground: true,
+    prompt: presetPrompt(
+      'full body standing idle, gentle breathing sway, she tucks a loc ' +
+      'behind her ear, glances sideways with a small smirk, shifts her ' +
+      'weight hip to hip, then settles back to a neutral standing pose, ' +
+      'seamless loopable idle cycle'),
+  },
+  {
+    id: 'idle-sip-coffee', label: 'Idle (uncommon) — sip coffee + look around',
+    state: 'idle-uncommon', preset: 'standard', backend: 'wan', keyBackground: true,
+    prompt: presetPrompt(
+      'full body standing idle, she lifts a tiny takeaway coffee cup, ' +
+      'takes a slow sip through the straw, looks around the room with ' +
+      'curious blinking eyes, little satisfied nod, lowers the cup and ' +
+      'settles back to a neutral standing pose, loopable idle cycle'),
+  },
+  {
+    id: 'idle-dance-burst', label: 'Idle (rare) — mini dance burst',
+    state: 'idle-rare', preset: 'standard', backend: 'wan', keyBackground: true,
+    prompt: presetPrompt(
+      'full body standing idle, she suddenly breaks into a tiny 3-second ' +
+      'dance burst, shoulder shimmy, hip pop, finger guns at camera, ' +
+      'huge grin, then catches herself and settles back to a neutral ' +
+      'standing pose like nothing happened, loopable idle cycle'),
   },
   {
     id: 'sleepy-yawn', label: 'Sleepy yawn',
@@ -1497,6 +1559,7 @@ function createAnimationStudio(opts) {
       counts,
       queueLength: eligibleJobs().length,
       states: STUDIO_STATES.slice(),
+      idlePool: idlePoolStatus(assignments),
       presets: clone(PRESETS),
       overnightPresets: clone(OVERNIGHT_PRESETS),
       assignments: clone(assignments),
@@ -1637,6 +1700,10 @@ module.exports = {
   createAnimationStudio,
   registerAnimationStudioIpc,
   STUDIO_STATES,
+  IDLE_TIERS,
+  IDLE_TIER_WEIGHTS,
+  IDLE_POOL_BUILTINS,
+  idlePoolStatus,
   OVERNIGHT_PRESETS,
   PRESETS,
   buildWanWorkflow,

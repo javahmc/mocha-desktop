@@ -168,13 +168,6 @@ body.sleep-sequence-on .layer { filter: brightness(.55) saturate(.85); transitio
     rgba(244,114,182,.34), rgba(167,139,250,.14) 55%, transparent 72%);
   pointer-events:none; }
 
-/* Eye tracking (cheeks) — v5.5.10: pupils live in #eye-overlay, the LAST
- * child of #stage with a real z-index. The v5.5.7 dots were appended
- * inside the scene layer BEFORE the scene <video>, which painted over
- * them; in GL mode the wallpaper canvas covered them too. Positions are
- * set from ambient.js in px using cover-fit math for the 2560x1440 hero
- * art, so they track on any screen size. */
-#eye-overlay { position:absolute; inset:0; pointer-events:none; z-index:30; display:none; }
-#eye-overlay .pupil { position:absolute; width:3.2%; aspect-ratio:1; border-radius:50%;
-  background: radial-gradient(circle at 42% 38%, #fff 0 12%, #2a121e 30% 70%, #12060d 100%);
-  opacity:.85; transform: translate(-50%,-50%); }
+/* Eye-tracking pupil overlay: REMOVED in v5.5.11 (Coffee's verdict —
+ * dot pupils read as googly circles; real eye movement needs rigged art,
+ * not overlays). No dead CSS left behind. */

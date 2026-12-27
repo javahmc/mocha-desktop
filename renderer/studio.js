@@ -34,6 +34,9 @@
     { id: 'sleepy', label: 'Sleepy' },
     { id: 'milestone', label: 'Milestone' },
     { id: 'custom', label: 'Custom' },
+    { id: 'idle-common', label: 'Idle — common tier' },
+    { id: 'idle-uncommon', label: 'Idle — uncommon tier' },
+    { id: 'idle-rare', label: 'Idle — rare tier' },
   ];
   // Fallbacks only — replaced by status.presets when main provides them.
   var DEFAULT_PRESETS = {
@@ -263,6 +266,7 @@
     view.states = normalizeStates(status.states);
     fillSelect($('state-select'), view.states, true);
     syncKeyBackground();
+    renderIdlePool(status.idlePool);
 
     var presets = (status.presets && typeof status.presets === 'object' && Object.keys(status.presets).length)
       ? status.presets : DEFAULT_PRESETS;
@@ -416,6 +420,35 @@
     return call('studioAssignments').then(function (r) {
       renderAssignments(r.ok ? r.value : null);
       return r;
+    });
+  }
+
+  /* v5.5.11 idle pool: rarity tiers the pet's idle animations draw from.
+   * Fed by status.idlePool (main computes built-ins + Studio assignment
+   * per tier). Empty tiers say so — no fake clips. */
+  function renderIdlePool(pool) {
+    var list = $('idle-pool-list');
+    if (!list) return;
+    list.textContent = '';
+    if (!Array.isArray(pool) || !pool.length) {
+      list.appendChild(el('div', 'assign-row',
+        'Idle pool status unavailable — main has not reported it yet.'));
+      return;
+    }
+    pool.forEach(function (t) {
+      var row = el('div', 'assign-row');
+      row.appendChild(el('span', 'state-name',
+        titleCase(t.tier) + ' · ' + (t.weight || 0) + '%'));
+      if (t.empty) {
+        row.appendChild(el('span', 'clip-name none',
+          'EMPTY — assign a render to "Idle — ' + t.tier + ' tier" to fill this tier'));
+      } else {
+        var names = (t.entries || []).map(function (e) {
+          return e.label + (e.source === 'studio' ? ' (Studio)' : '');
+        });
+        row.appendChild(el('span', 'clip-name', names.join(' · ')));
+      }
+      list.appendChild(row);
     });
   }
 

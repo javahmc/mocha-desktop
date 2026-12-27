@@ -15,6 +15,9 @@ const CLIPS = {
   sleepy: 'idle.webm',
   drag: 'waking.webm',
   startup: 'waking.webm',
+  // v5.5.11: transient state the idle animation engine points at the
+  // picked pool clip; never a resting state.
+  'idle-clip': 'idle.webm',
 };
 // v5.3: Animation Studio assignments override built-in clips per state.
 // Values are absolute paths under %APPDATA%\MochaDesktop\animations\.
@@ -26,6 +29,8 @@ function applyClipAssignments(assignments) {
     const file = typeof entry === 'string' ? entry : entry && (entry.file || entry.path);
     if (file && state in CLIPS) CLIPS[state] = file;
   }
+  // v5.5.11: idle-tier assignments join the idle pool (see idle engine).
+  if (typeof rebuildIdlePool === 'function') rebuildIdlePool();
   // If the visible state just got a new clip, swap to it live.
   if (assignments[currentState]) playState(currentState, { force: true });
 }
@@ -160,7 +165,7 @@ document.addEventListener('DOMContentLoaded', () => {
 });
 if (window.mocha && window.mocha.on) {
   window.mocha.on('mocha:speech-duration', (sec) => { speechSeconds = Number(sec) || 0; });
-  window.mocha.on('mocha:privacy', (p) => { if (p) speechDnd = !!p.dnd; if (speechDnd) { speechQueue.length = 0; dismissSpeech(); } });
+  window.mocha.on('mocha:privacy', (p) => { if (p) speechDnd = !!p.dnd; if (p && typeof p.deepSleep === 'boolean') idleAnim.deepSleep = p.deepSleep; if (speechDnd) { speechQueue.length = 0; dismissSpeech(); } });
 }
 
 /* v5: Piper local voice when ready, speechSynthesis otherwise. */
@@ -305,6 +310,178 @@ function burst(state, ms, then) {
   }, ms);
   overrideUntil = Date.now() + ms + RESUME_DELAY_MS;
 }
+
+/* ================= v5.5.11 rarity-weighted idle animations =================
+ * In full-body mode the resting presentation is the still — she stands but
+ * doesn't move. This engine fixes that: every random 20–60s (configurable)
+ * she plays ONE clip from a rarity-weighted pool, then settles back to the
+ * still/breathing. Tiers: common 70% · uncommon 22% · rare 8%. No
+ * immediate repeats. Studio renders assigned to idle-common /
+ * idle-uncommon / idle-rare join that tier's pool (and are favoured 2:1
+ * inside it — Coffee rendered them on purpose).
+ *
+ * Gates (all must pass): feature enabled · resting state is idle (no
+ * prompt pending, no music dance — dancing always wins — no manual
+ * override) · not typing in the prompt · not dragging · DND off · gaming
+ * perf mode off · not deep-sleep (activity 'sleepy' / privacy flag) ·
+ * document visible. */
+const IDLE_TIER_WEIGHTS = { common: 70, uncommon: 22, rare: 8 };
+const IDLE_POOL_BUILTINS = {
+  common: [
+    { id: 'builtin-sway', label: 'Idle sway', kind: 'clip', file: 'idle.webm', maxMs: 8000 },
+    { id: 'builtin-stretch', label: 'Stretch', kind: 'clip', file: 'waking.webm', maxMs: 8000 },
+  ],
+  uncommon: [],
+  rare: [
+    { id: 'builtin-dance-burst', label: 'Mini dance burst', kind: 'clip', file: 'dance.webm', maxMs: 5000 },
+    { id: 'builtin-eat', label: 'Snack break', kind: 'overlay', overlay: 'eat', maxMs: 5200 },
+    { id: 'builtin-parade', label: 'Cat parade peek', kind: 'overlay', overlay: 'parade', maxMs: 6000 },
+  ],
+};
+let idlePool = { common: [], uncommon: [], rare: [] };
+function rebuildIdlePool() {
+  idlePool = { common: [], uncommon: [], rare: [] };
+  for (const tier of Object.keys(IDLE_POOL_BUILTINS)) {
+    for (const e of IDLE_POOL_BUILTINS[tier]) idlePool[tier].push({ ...e, weight: 1 });
+    const asg = clipAssignments['idle-' + tier];
+    const file = typeof asg === 'string' ? asg : asg && (asg.file || asg.path);
+    if (file) {
+      idlePool[tier].push({
+        id: 'studio-' + tier, label: 'Studio render', kind: 'clip',
+        file, maxMs: 12000, weight: 2,
+      });
+    }
+  }
+}
+rebuildIdlePool();
+
+const idleAnim = {
+  enabled: true, minSec: 20, maxSec: 60,
+  timer: null, playing: false, lastId: '', finishTimer: null, deepSleep: false,
+};
+function pickIdleEntry(rng) {
+  const rand = typeof rng === 'function' ? rng : Math.random;
+  // Weighted tier pick among NON-EMPTY tiers only.
+  const tiers = Object.keys(IDLE_TIER_WEIGHTS)
+    .filter((t) => idlePool[t] && idlePool[t].length);
+  if (!tiers.length) return null;
+  let total = 0;
+  for (const t of tiers) total += IDLE_TIER_WEIGHTS[t];
+  let roll = rand() * total;
+  let tier = tiers[tiers.length - 1];
+  for (const t of tiers) { roll -= IDLE_TIER_WEIGHTS[t]; if (roll <= 0) { tier = t; break; } }
+  let entries = idlePool[tier];
+  // No immediate repeats when the tier offers a choice.
+  if (entries.length > 1) {
+    const fresh = entries.filter((e) => e.id !== idleAnim.lastId);
+    if (fresh.length) entries = fresh;
+  }
+  let wTotal = 0;
+  for (const e of entries) wTotal += e.weight || 1;
+  let wRoll = rand() * wTotal;
+  for (const e of entries) { wRoll -= (e.weight || 1); if (wRoll <= 0) return e; }
+  return entries[entries.length - 1];
+}
+function idleAnimAllowed() {
+  if (!idleAnim.enabled || idleAnim.playing) return false;
+  if (document.hidden) return false;
+  if (document.body.classList.contains('perf-mode')) return false; // gaming/DND freeze
+  if (speechDnd) return false;                                     // DND
+  if (idleAnim.deepSleep || activityStatus === 'sleepy') return false; // deep sleep
+  if (dragPhys.active) return false;
+  if (Date.now() < overrideUntil) return false;                     // burst/manual override
+  if (document.activeElement === promptEl || !!promptEl.value.trim()) return false; // typing
+  return underlyingState() === 'idle'; // covers pending prompts + music dance (dance wins)
+}
+function scheduleIdleClip() {
+  clearTimeout(idleAnim.timer);
+  if (!idleAnim.enabled) return;
+  const lo = Math.max(5, idleAnim.minSec);
+  const hi = Math.max(lo, idleAnim.maxSec);
+  const delay = (lo + Math.random() * (hi - lo)) * 1000;
+  idleAnim.timer = setTimeout(idleAnimTick, delay);
+}
+function idleAnimTick() {
+  if (!idleAnim.enabled) return;
+  if (!idleAnimAllowed()) { scheduleIdleClip(); return; }
+  const entry = pickIdleEntry();
+  if (!entry) { scheduleIdleClip(); return; }
+  playIdleEntry(entry);
+}
+function playIdleEntry(entry) {
+  idleAnim.playing = true;
+  idleAnim.lastId = entry.id;
+  clearTimeout(idleAnim.finishTimer);
+  if (entry.kind === 'overlay') {
+    let fired = false;
+    try {
+      if (entry.overlay === 'eat' && window.MochaIdeasR && window.MochaIdeasR.doEat) {
+        window.MochaIdeasR.doEat(); fired = true;
+      } else if (entry.overlay === 'parade' && window.MochaGremlin
+          && window.MochaGremlin.catParade) {
+        fired = window.MochaGremlin.catParade('idle-peek') !== false;
+      }
+    } catch (_) { fired = false; }
+    if (!fired) { idleAnim.playing = false; scheduleIdleClip(); return; }
+    idleAnim.finishTimer = setTimeout(finishIdleClip, entry.maxMs || 5000);
+    return;
+  }
+  CLIPS['idle-clip'] = entry.file;
+  playState('idle-clip', { force: true });
+  // One-shot: un-loop the active clip once it is actually running; the
+  // 'ended' listener (registered once below) finishes the cycle. The
+  // maxMs timeout is the backstop for clips that loop anyway.
+  const unloop = setInterval(() => {
+    if (currentState !== 'idle-clip') { clearInterval(unloop); return; }
+    const v = videos[activeVideo];
+    if (v && v.classList.contains('active') && v.readyState >= 2) {
+      v.loop = false;
+      clearInterval(unloop);
+    }
+  }, 150);
+  idleAnim.finishTimer = setTimeout(finishIdleClip, entry.maxMs || 8000);
+}
+function finishIdleClip() {
+  clearTimeout(idleAnim.finishTimer);
+  if (!idleAnim.playing) return;
+  idleAnim.playing = false;
+  // Only restore if the idle clip still owns the stage — a prompt, a
+  // dance or a drag may have taken over meanwhile.
+  if (currentState === 'idle-clip') playState(underlyingState(), { force: true });
+  scheduleIdleClip();
+}
+videos.forEach((v) => v.addEventListener('ended', () => {
+  if (idleAnim.playing && currentState === 'idle-clip') finishIdleClip();
+}));
+function applyIdleAnimConfig(cfg) {
+  if (!cfg) return;
+  if (typeof cfg.enabled === 'boolean') idleAnim.enabled = cfg.enabled;
+  if (Number.isFinite(cfg.minSec)) idleAnim.minSec = Math.min(600, Math.max(5, cfg.minSec));
+  if (Number.isFinite(cfg.maxSec)) idleAnim.maxSec = Math.min(900, Math.max(5, cfg.maxSec));
+  if (idleAnim.maxSec < idleAnim.minSec) idleAnim.maxSec = idleAnim.minSec;
+  if (!idleAnim.enabled) {
+    clearTimeout(idleAnim.timer);
+    if (idleAnim.playing && currentState === 'idle-clip') finishIdleClip();
+  } else {
+    scheduleIdleClip();
+  }
+}
+if (window.mocha && window.mocha.on) {
+  window.mocha.on('mocha:idle-anim-config', applyIdleAnimConfig);
+}
+// v5.5.11: confetti-dot backdrop is opt-in (tray "Confetti dots",
+// default OFF → soft gradient wash in styles.css).
+function applyConfettiDots(on) {
+  const st = $('stage');
+  if (st) st.classList.toggle('dots-on', on === true);
+}
+if (window.mocha && window.mocha.on) {
+  window.mocha.on('mocha:confetti-dots', (p) => applyConfettiDots(p && p.on));
+}
+window.MochaIdleAnim = {
+  pool: () => JSON.parse(JSON.stringify(idlePool)),
+  _test: { pickIdleEntry, idleAnimAllowed, applyIdleAnimConfig, rebuildIdlePool },
+};
 
 function refreshSleepy() {
   sleepy = isSleepyHour();
@@ -688,6 +865,10 @@ document.addEventListener('contextmenu', (e) => {
   renderUnread(init.unreadCount || 0, false);
   if (typeof init.speechBubbleSeconds === 'number') speechSeconds = init.speechBubbleSeconds;
   if (init.privacy) speechDnd = !!init.privacy.dnd;
+  // v5.5.11 idle animations: config from main (tray toggle + interval).
+  if (init.idleAnim) applyIdleAnimConfig(init.idleAnim);
+  applyConfettiDots(init.confettiDots === true);
+  scheduleIdleClip();
 
   refreshSleepy();
   setInterval(refreshSleepy, 60000);
@@ -868,6 +1049,7 @@ promptEl.addEventListener('focus', reportTyping);
 promptEl.addEventListener('blur', reportTyping);
 promptEl.addEventListener('input', reportTyping);
 document.addEventListener('mousedown', () => {
+  idleAnim.deepSleep = false; // real interaction ends any deep-sleep pause
   window.mocha.interacted();
   if (window.MochaVoice) MochaVoice.noteInteraction();
   if (window.mochaVoiceLocal) mochaVoiceLocal.noteInteraction();

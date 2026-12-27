@@ -126,6 +126,8 @@ contextBridge.exposeInMainWorld('mocha', {
       'mocha:wallpaper-music', 'mocha:wallpaper-cursor', 'mocha:face-toggle',
       'mocha:studio-progress', 'mocha:studio-assignments', 'mocha:hero', 'mocha:perf-mode',
       'mocha:watch', 'mocha:thought', 'mocha:mail', 'mocha:voice-interrupt',
+      'mocha:idle-anim-config',
+      'mocha:confetti-dots',
     ];
     if (!allowed.includes(channel)) return;
     ipcRenderer.on(channel, (_e, payload) => handler(payload));

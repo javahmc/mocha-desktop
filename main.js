@@ -230,6 +230,11 @@ const DEFAULT_CONFIG = {
   // v5.3 music super-idle + idle mood profiles
   idleMood: 'auto',              // auto|dance|cozy|scenes|cheeks|off
   musicSuperIdleMinutes: 45,     // 30|45|60|90|120|0=off continuous music + AFK
+  // v5.5.11 rarity-weighted idle animations (renderer engine; tray toggle)
+  idleAnimEnabled: true,
+  idleAnimMinSec: 20,            // randomized gap between idle clips
+  idleAnimMaxSec: 60,
+  confettiDots: false,           // v5.5.11: pet-window dot backdrop OFF by default (soft gradient instead)
   // v5.4 privacy dashboard / gaming perf / DND
   privacyMasterPause: false,     // master pause-all-sensors switch
   perfModeEnabled: false,        // v5.5.2 OFF by default (false positives froze her in Edge)
@@ -587,6 +592,12 @@ function createWindow() {
   win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
 
   win.webContents.on('did-finish-load', () => {
+    // v5.5.11: clear any stale XTTS setup progress in the bubble. A setup
+    // that died with a previous launch left the pet showing a ghost
+    // "Bootstrapping pip… 8%" bar even though no setup was running.
+    if (voiceLab && !voiceLab.status().setupRunning) {
+      send('mocha:voice-lab-progress', { phase: 'idle', pct: 0, label: '' });
+    }
     if (pending.size > 0) {
       send('mocha:restored', { pendingCount: pending.size });
     }
@@ -1305,6 +1316,49 @@ function buildMenu() {
         refreshTrayMenu();
       },
     },
+    {
+      // v5.5.11: rarity-weighted idle animation sets (common/uncommon/rare).
+      label: 'Idle animations',
+      type: 'checkbox',
+      checked: config.idleAnimEnabled !== false,
+      click: () => {
+        config.idleAnimEnabled = config.idleAnimEnabled === false;
+        saveConfig();
+        send('mocha:idle-anim-config', {
+          enabled: config.idleAnimEnabled !== false,
+          minSec: Number(config.idleAnimMinSec) || 20,
+          maxSec: Number(config.idleAnimMaxSec) || 60,
+        });
+        refreshTrayMenu();
+      },
+    },
+    {
+      label: 'Idle animation interval',
+      submenu: [
+        { label: 'Lively — every 10–25s', type: 'radio',
+          checked: config.idleAnimMinSec === 10 && config.idleAnimMaxSec === 25,
+          click: () => setIdleAnimInterval(10, 25) },
+        { label: 'Default — every 20–60s', type: 'radio',
+          checked: config.idleAnimMinSec === 20 && config.idleAnimMaxSec === 60,
+          click: () => setIdleAnimInterval(20, 60) },
+        { label: 'Relaxed — every 45–90s', type: 'radio',
+          checked: config.idleAnimMinSec === 45 && config.idleAnimMaxSec === 90,
+          click: () => setIdleAnimInterval(45, 90) },
+      ],
+    },
+    {
+      // v5.5.11: Coffee found the falling polka-dot backdrop too busy —
+      // default is a soft gradient; dots live behind this toggle.
+      label: 'Confetti dots',
+      type: 'checkbox',
+      checked: config.confettiDots === true,
+      click: () => {
+        config.confettiDots = config.confettiDots !== true;
+        saveConfig();
+        send('mocha:confetti-dots', { on: config.confettiDots === true });
+        refreshTrayMenu();
+      },
+    },
     { label: 'Reset window size/position', click: resetWindowSizePosition },
     { label: 'Cat parade! 🐾', click: () => { showPet(); gremlinCommand('cat-parade', { force: true }); } },
     {
@@ -1760,6 +1814,17 @@ function buildMenu() {
     { label: 'Restart Mocha', click: restartApp },
     { label: 'Quit everything (full exit, no zombies)', click: quitApp },
   ]);
+}
+
+/* v5.5.11 idle animation interval presets (tray submenu). */
+function setIdleAnimInterval(minSec, maxSec) {
+  config.idleAnimMinSec = minSec;
+  config.idleAnimMaxSec = maxSec;
+  saveConfig();
+  send('mocha:idle-anim-config', {
+    enabled: config.idleAnimEnabled !== false, minSec, maxSec,
+  });
+  refreshTrayMenu();
 }
 
 function refreshTrayMenu() {
@@ -2458,6 +2523,16 @@ function openAmbient() {
     },
   });
   ambientWin.loadFile(path.join(__dirname, 'renderer', 'ambient.html'));
+  // v5.5.11 Dance Room: hand the ambient window the CURRENT pet music
+  // state as soon as it can listen — if she's already dancing when the
+  // room opens, the room dances from the first frame.
+  ambientWin.webContents.once('did-finish-load', () => {
+    if (!ambientWin || ambientWin.isDestroyed()) return;
+    ambientWin.webContents.send('mocha:wallpaper-music', {
+      dancing: !!musicState.dancing, playing: !!musicState.dancing,
+      running: !!musicState.running, bpm: musicState.bpm,
+    });
+  });
   ambientWin.once('ready-to-show', async () => {
     if (!ambientWin || ambientWin.isDestroyed()) return;
     ambientWin.show();
@@ -3474,6 +3549,8 @@ const deepSleep = ideasM.createDeepSleep({
     // Once per 3h+ idle stretch (module guarantees once): sleepy state +
     // a single goodnight bubble. The 90-min AFK ambient flow above is
     // untouched — this only adds the deeper threshold on top of it.
+    // v5.5.11: the idle animation engine pauses in deep sleep too.
+    sendRaw('mocha:privacy', { dnd: dndActive, perf: perfActive, deepSleep: true });
     send('mocha:animate', { state: 'sleepy', manual: true });
     send('mocha:quip', 'Three hours quiet… I\'m calling it. Goodnight, Coffee 🌙 I\'ll be right here when you\'re back.');
     setActivity('sleepy');
@@ -3737,6 +3814,12 @@ ipcMain.handle('mocha:init', () => ({
     mailSignalEnabled: config.mailSignalEnabled !== false,
   },
   privacy: { masterPause: sensorsPaused(), dnd: dndActive, perf: perfActive },
+  idleAnim: {
+    enabled: config.idleAnimEnabled !== false,
+    minSec: Number(config.idleAnimMinSec) || 20,
+    maxSec: Number(config.idleAnimMaxSec) || 60,
+  },
+  confettiDots: config.confettiDots === true,
   speechBubbleSeconds: [5,8,15,60,300,0].includes(config.speechBubbleSeconds) ? config.speechBubbleSeconds : 8,
 }));
 
@@ -3809,6 +3892,17 @@ ipcMain.on('mocha:music-state-report', (_e, report) => {
     || next.dancing !== musicState.dancing
     || Math.round(next.bpm || 0) !== Math.round(musicState.bpm || 0);
   musicState = next;
+  // v5.5.11 Dance Room: the ambient window previously only received the
+  // wallpaper GL energy feed ({bass, energy} — no dancing flag, no BPM),
+  // so danceRoomOnMusic could never see "playing" and the overlay idled
+  // forever. Relay the pet's authoritative music state instead: the room
+  // dances exactly when the pet dances, idle sway only when silent.
+  if (changed && ambientWin && !ambientWin.isDestroyed()) {
+    ambientWin.webContents.send('mocha:wallpaper-music', {
+      dancing: next.dancing, playing: next.dancing,
+      running: next.running, bpm: next.bpm,
+    });
+  }
   // v5.3 music super-idle: track continuous dancing (60s gap tolerance
   // for track changes / breakdowns before the clock resets).
   if (next.dancing) {

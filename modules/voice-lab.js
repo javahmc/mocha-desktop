@@ -46,6 +46,11 @@ const { pathToFileURL } = require('url');
 const MIN_REFERENCE_SEC = 30;
 const MAX_REFERENCE_SEC = 300; // 5 min; renderer trims longer uploads
 const MAX_REFERENCE_BYTES = 64 * 1024 * 1024;
+/* v5.5.11: pip bootstrap is setup pct <= 8. Silence there for this long
+ * means the step is hung (network stall / blocked download), not slow —
+ * the watchdog in setup() kills it and reports a real error. */
+const BOOTSTRAP_MAX_PCT = 8;
+const BOOTSTRAP_STALL_MS = 120000;
 
 /* ---------------- pure helpers (unit-tested) ---------------- */
 
@@ -347,21 +352,78 @@ function createVoiceLab(opts) {
         setupInFlight = null;
         return resolve({ ok: false, error: String(err && err.message || err) });
       }
+      // v5.5.11: log EVERY line the setup subprocess prints (not just the
+      // MOCHA_* protocol lines) to voice-lab/setup-xtts.log — when a step
+      // hangs, the log shows exactly which command it was sitting on.
+      const logPath = path.join(labDir, 'setup-xtts.log');
+      const logLine = (line) => {
+        try {
+          fs.mkdirSync(labDir, { recursive: true });
+          fs.appendFileSync(logPath,
+            '[' + new Date().toISOString() + '] ' + line + '\n');
+        } catch (_) { /* logging must never break setup */ }
+      };
+      logLine('--- setup started (script: ' + setupScript + ') ---');
       let tail = '';
+      let maxPct = 0;
+      let lastProgressAt = Date.now();
       const onData = (d) => {
         tail = (tail + d.toString()).slice(-4000);
         for (const line of d.toString().split(/\r?\n/)) {
+          if (line.trim()) logLine(line);
           const p = parseSetupLine(line);
-          if (p) onProgress(p);
+          if (p) {
+            if (typeof p.pct === 'number') {
+              maxPct = Math.max(maxPct, p.pct);
+              lastProgressAt = Date.now();
+            }
+            onProgress(p);
+          }
         }
       };
       if (proc.stdout) proc.stdout.on('data', onData);
       if (proc.stderr) proc.stderr.on('data', onData);
+      // v5.5.11 bootstrap watchdog: the pip bootstrap phase (pct <= 8)
+      // must not sit silent forever — live evidence: pip was ALREADY
+      // installed yet the UI parked at "Bootstrapping pip… 8%" with no
+      // timeout and no error. 120s without progress past bootstrap =
+      // stalled: kill the process and surface a real error.
+      const stallMs = Number(so.stallMs) > 0 ? Number(so.stallMs) : BOOTSTRAP_STALL_MS;
+      const watchdogMs = Math.min(5000, Math.max(50, Math.floor(stallMs / 2)));
+      let settled = false;
+      const watchdog = setInterval(() => {
+        if (settled) return;
+        if (maxPct <= BOOTSTRAP_MAX_PCT
+            && Date.now() - lastProgressAt > stallMs) {
+          settled = true;
+          clearInterval(watchdog);
+          logLine('--- WATCHDOG: no progress past bootstrap (pct '
+            + maxPct + ') for ' + Math.round(stallMs / 1000)
+            + 's — killing setup process ---');
+          try { proc.kill(); } catch (_) {}
+          setupInFlight = null;
+          onProgress({ phase: 'error',
+            label: 'XTTS setup stalled at "Bootstrapping pip" — killed it. '
+              + 'Details in voice-lab\\setup-xtts.log; try Set up XTTS again.' });
+          resolve({ ok: false, stalled: true,
+            error: 'Setup stalled during pip bootstrap (no progress for '
+              + Math.round(stallMs / 1000) + 's). See setup-xtts.log.',
+            status: status() });
+        }
+      }, watchdogMs);
+      if (watchdog && typeof watchdog.unref === 'function') watchdog.unref();
       proc.on('error', (err) => {
+        if (settled) return;
+        settled = true;
+        clearInterval(watchdog);
         setupInFlight = null;
         resolve({ ok: false, error: String(err && err.message || err) });
       });
       proc.on('close', (code) => {
+        if (settled) return;
+        settled = true;
+        clearInterval(watchdog);
+        logLine('--- setup exited (code ' + code + ') ---');
         setupInFlight = null;
         const ok = code === 0 && xttsInstalled();
         onProgress(ok
@@ -648,5 +710,6 @@ module.exports = {
   MIN_REFERENCE_SEC,
   MAX_REFERENCE_SEC,
   _test: { speakable, slugifyProfileId, isSafeProfileId,
-    validateProfileIntake, cacheKeyFor, isWavBuffer, parseSetupLine },
+    validateProfileIntake, cacheKeyFor, isWavBuffer, parseSetupLine,
+    BOOTSTRAP_MAX_PCT, BOOTSTRAP_STALL_MS },
 };

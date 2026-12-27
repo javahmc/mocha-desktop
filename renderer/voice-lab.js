@@ -485,6 +485,9 @@
   if (window.mocha && window.mocha.on) {
     window.mocha.on('mocha:voice-lab-progress', (p) => {
       if (!p) return;
+      // v5.5.11: 'idle' = no setup running (sent on startup) — hide any
+      // stale progress bar left over from a previous launch.
+      if (p.phase === 'idle') { $('setup-progress').hidden = true; return; }
       $('setup-progress').hidden = false;
       if (typeof p.pct === 'number') $('setup-bar').style.width = p.pct + '%';
       if (p.label) $('engine-status').textContent = p.label;

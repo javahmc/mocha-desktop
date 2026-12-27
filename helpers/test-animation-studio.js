@@ -183,10 +183,12 @@ function makeStudio(overrides) {
     PRESETS.hero.height === 1280 && PRESETS.landscape.width === 1280 &&
     PRESETS.standard.estMinutes.wan > PRESETS.standard.estMinutes.ltx);
   ok('states list', STUDIO_STATES.includes('startup') &&
-    STUDIO_STATES.includes('custom') && STUDIO_STATES.length === 11 &&
-    STUDIO_STATES.includes('dance-slow') && STUDIO_STATES.includes('dance-fast'));
-  ok('overnight presets: 12 incl BPM tiers + mechanic + tiktok transfer, locked style',
-    OVERNIGHT_PRESETS.length === 12 &&
+    STUDIO_STATES.includes('custom') && STUDIO_STATES.length === 14 &&
+    STUDIO_STATES.includes('dance-slow') && STUDIO_STATES.includes('dance-fast') &&
+    STUDIO_STATES.includes('idle-common') && STUDIO_STATES.includes('idle-uncommon') &&
+    STUDIO_STATES.includes('idle-rare'));
+  ok('overnight presets: 15 incl BPM tiers + mechanic + tiktok transfer + idle tiers, locked style',
+    OVERNIGHT_PRESETS.length === 15 &&
     OVERNIGHT_PRESETS.some((p) => p.id === 'tiktok-dance-transfer' &&
       p.motionTransfer && p.requiresReferenceVideo) &&
     ['dance-slow','dance-mid','dance-fast'].every((id) =>
@@ -242,7 +244,7 @@ function makeStudio(overrides) {
   const presetJobs = c.studio.enqueuePresets();
   const presetJobs2 = c.studio.enqueuePresets();
   ok('enqueuePresets adds batch once (dedupe)',
-    presetJobs.length === 11 && presetJobs2.length === 0,
+    presetJobs.length === 14 && presetJobs2.length === 0,
     presetJobs.length + '/' + presetJobs2.length);
 
   /* ---- overnight gate ---- */

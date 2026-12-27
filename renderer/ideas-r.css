@@ -1,7 +1,7 @@
 /* Mocha Desktop — idea batch R (renderer-only features).
  * Loaded after styles.css/music.css/gremlin.css/weather-window.css.
  * Features: typing bongo, head-pat zones, top-bar fade, emotion
- * expressions, lip-sync mouth, random eating overlay. */
+ * expressions, random eating overlay. (Lip-sync mouth removed v5.5.11.) */
 
 /* ---------- 8b. Top bar fade ---------- */
 /* Fade only the header's text/decoration children so the screen-aware
@@ -113,21 +113,10 @@
 @keyframes emo-float { 0%,100% { transform: translateY(0); } 50% { transform: translateY(-5px); } }
 @keyframes emo-droop { 0%,100% { transform: translateY(0); } 50% { transform: translateY(4px); } }
 
-/* ---------- 11. Lip-sync mouth ---------- */
-/* Approximate mouth position on the waist-up clips (head centred,
- * mouth roughly a third down the stage). Per-clip poses vary — this is
- * a synced-ish overlay, not tracked to the render's real mouth. */
-#lip-mouth {
-  position: absolute; z-index: 5; left: 50%; top: 30.5%;
-  width: 7.5%; height: 6px; min-height: 2px;
-  transform: translateX(-50%);
-  border-radius: 50%;
-  background: radial-gradient(ellipse at 50% 40%, #be5a83, #8e2f56 75%);
-  box-shadow: inset 0 -1px 2px rgba(0,0,0,.35), 0 0 0 1px rgba(142,47,86,.25);
-  opacity: 0; transition: opacity .18s ease;
-  pointer-events: none;
-}
-#stage.lip-syncing #lip-mouth { opacity: .92; }
+/* ---------- 11. Lip-sync mouth: REMOVED in v5.5.11 ----------
+ * Coffee's verdict: "just a random circle that moves." A floating mouth
+ * overlay can't track the render's real mouth — real lip movement needs
+ * rigged/layered art, not overlays. Do not re-attempt with shapes. */
 
 /* ---------- Modified-4a. Random eating ---------- */
 #eat-overlay {
@@ -151,7 +140,7 @@
 
 /* Gaming perf mode: freeze batch-R animations with everything else. */
 body.perf-mode #bongo, body.perf-mode #eat-overlay,
-body.perf-mode #emo-overlay, body.perf-mode #lip-mouth { display: none !important; }
+body.perf-mode #emo-overlay { display: none !important; }
 body.perf-mode #stage #still, body.perf-mode #stage .clip { animation: none !important; }
 
 /* Inner thoughts + mail burst (merge additions) */
