@@ -18,6 +18,14 @@ body.show-cursor { cursor: default; }
   /* slow breathing + ken burns; JS adds micro-drift on the layer itself */
   animation: breathe 26s ease-in-out infinite alternate;
 }
+/* v6.1.8 — identity filter, same Windows hardware-overlay guard as
+ * the pet stage's .clip rule (see main.js): keeps ambient scene videos
+ * and the keyed-alpha Dance Room overlay clips on the normal GPU
+ * compositor path instead of a DirectComposition overlay plane, whose
+ * missing alpha would panel the overlay clips against the scene. The
+ * app-wide disable-direct-composition-video-overlays switch is the
+ * primary fix; this is defense in depth. Visual no-op. */
+.layer video { filter: brightness(1); }
 .layer.kb-left img, .layer.kb-left video { animation-name: kbLeft; animation-duration: 70s; }
 .layer.kb-right img, .layer.kb-right video { animation-name: kbRight; animation-duration: 70s; }
 .layer.kb-zoom img, .layer.kb-zoom video { animation-name: kbZoom; animation-duration: 80s; }

@@ -246,6 +246,16 @@ button:active { transform: scale(.95); }
   z-index: 1;
   opacity: 0;
   transition: opacity .35s ease;
+  /* v6.1.8 — identity filter, defense in depth for the Windows
+   * hardware-overlay panel (see the disable-direct-composition-
+   * video-overlays note in main.js): a <video> carrying ANY filter
+   * can never be promoted to a DirectComposition overlay plane, so
+   * its frames always composite through the normal GPU compositor
+   * where the WebMs' per-pixel alpha is honored. brightness(1) is a
+   * visual no-op; the per-frame filter pass at pet sizes is trivial
+   * on Coffee's RTX 3080. The groove engine (playbackRate/currentTime)
+   * and the opacity crossfade are unaffected. */
+  filter: brightness(1);
 }
 .clip.active { opacity: 1; }
 /* v5.5.19: dance v3 image layer — same contract as .clip. */
@@ -293,6 +303,9 @@ button:active { transform: scale(.95); }
   object-fit: contain; object-position: bottom center;
   pointer-events: none;
 }
+/* v6.1.8 — same identity-filter overlay guard as .clip (see there):
+ * the walk video is a keyed-alpha WebM on the same stage. */
+#walk-cycle-video { filter: brightness(1); }
 #stage.flipped #walk-cycle, #stage.flipped #skip-cycle, #stage.flipped #walk-cycle-video { transform: scaleX(-1); }
 #stage.walking #still,
 #stage.walking .clip,

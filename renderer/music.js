@@ -1021,7 +1021,7 @@
     restoreRates();
     const host = S.opts.container;
     if (host) {
-      host.classList.remove('mocha-dancing', 'mocha-halo', 'dance-tier-slow', 'dance-tier-mid', 'dance-tier-fast');
+      host.classList.remove('mocha-dancing', 'dance-tier-slow', 'dance-tier-mid', 'dance-tier-fast');
       host.style.transform = '';
       host.style.setProperty('--dance-amp', '0px');
       host.style.setProperty('--dance-glow', '0');
@@ -1091,7 +1091,7 @@
     if (!host) return;
     if (S.danceLevel <= 0.001 && !S.dancing) {
       if (S.transformDirty) {
-        host.classList.remove('mocha-dancing', 'mocha-halo');
+        host.classList.remove('mocha-dancing');
         host.style.transform = '';
         host.style.setProperty('--dance-amp', '0px');
         host.style.setProperty('--dance-glow', '0');
@@ -1110,10 +1110,9 @@
     const squashY = 1 - clamp(S.bounce, 0, 1.4) * 0.045 * level * motionScale * tierMotion.squash;
     const squashX = 1 + clamp(S.bounce, 0, 1.4) * 0.03 * level * motionScale;
     host.classList.add('mocha-dancing');
-    // v6.1.7 — the ::after halo only lights for TRUE music dancing;
-    // the non-music sound-sway path (danceLevel from swayLevel) must
-    // not light it, so the class tracks S.dancing exactly.
-    host.classList.toggle('mocha-halo', !!S.dancing);
+    // v6.1.8 — no .mocha-halo toggle anymore: the ::after glow disc it
+    // gated was removed from music.css entirely (Coffee: "kill the
+    // glow for good"). Nothing lights up behind her in any state.
     host.style.transform =
       'translate3d(' + swayX.toFixed(2) + 'px,' + (-bouncePx).toFixed(2) + 'px,0)'
       + ' rotate(' + rotate.toFixed(2) + 'deg)'

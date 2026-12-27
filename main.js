@@ -43,6 +43,32 @@ app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
 // VP9 is trivial for his CPU, and GPU compositing (WebGL wallpaper)
 // is untouched — only video DECODE leaves the GPU.
 app.commandLine.appendSwitch('disable-accelerated-video-decode');
+// v6.1.8: disable DirectComposition VIDEO OVERLAYS app-wide (Chromium
+// switch kDisableDirectCompositionVideoOverlays). Coffee's live v6.1.7
+// screenshots: behind the dancing pet there is BOTH the (now-removed)
+// soft halo disc AND a HARD RECTANGLE — a straight-edged smoky dark-pink
+// panel bounded by the stage rectangle, on every outfit and every
+// animation, while the Linux/Xvfb harness composites the same renderer
+// perfectly clean. The difference is the Windows compositor: Chromium
+// promotes the pet's <video> elements to hardware overlay planes
+// (DirectComposition / MPO), and an overlay plane has no per-pixel alpha
+// to blend against the desktop — the WebMs' hidden RGB under their
+// transparent pixels (near-black with a pink cast on the generated
+// sources) is presented as an opaque panel the size of the element.
+// Software decode (v6.0.1, above) did NOT stop this: overlay promotion
+// happens to the decoded frames, downstream of decode. With video
+// overlays disabled, frames take the normal GPU-compositor texture path
+// where per-pixel alpha is honored — the same path the harness uses.
+// Scope: every window (pet stage, ambient fullscreen, Dance Room
+// overlays, wardrobe/studio previews). Cost on Coffee's RTX 3080 is
+// negligible (one texture upload + composite per video frame at pet /
+// ambient sizes); decode stays software, WebGL wallpaper is untouched,
+// and the groove/boomerang engine only reads currentTime/playbackRate,
+// which this does not affect. styles.css/ambient.css additionally pin
+// an identity filter on the stage videos as defense in depth (a
+// filtered video is never overlay-eligible even if this switch is
+// ignored by a future Chromium).
+app.commandLine.appendSwitch('disable-direct-composition-video-overlays');
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
