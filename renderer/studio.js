@@ -16,6 +16,8 @@
  *   studioApprove(id) studioReject(id) studioAssign(state, id)
  *   studioAssignments() -> { state: clipRef, ... } (or array)
  *   studioSaveConfig(patch)  studioPickReference()  studioOpenFolder()
+ *   danceToggles()      -> { dances:[{key,name,group,enabled}] }
+ *   danceSetDisabled(key, disabled) -> same shape, post-change
  *   events: 'mocha:studio-progress', 'mocha:studio-assignments'
  *   job: { id, prompt, state, backend, preset, status, progress, etaSec,
  *          outputFile, error, createdAt }
@@ -423,6 +425,47 @@
     });
   }
 
+  /* v6.1.4 dance rotation: every dance in her pools, with a checkbox.
+   * Unchecking persists config.disabledDances in main, which pushes the
+   * new set to the pet — the draw itself lives in the pet renderer. */
+  function renderDanceToggles(state) {
+    var list = $('dance-list');
+    if (!list) return;
+    list.textContent = '';
+    var dances = state && Array.isArray(state.dances) ? state.dances : null;
+    if (!dances) {
+      list.appendChild(el('div', 'assign-row',
+        'Dance list unavailable — main has not reported it yet.'));
+      return;
+    }
+    var lastGroup = null;
+    dances.forEach(function (d) {
+      if (d.group !== lastGroup) {
+        lastGroup = d.group;
+        list.appendChild(el('div', 'dance-group', d.group));
+      }
+      var row = el('label', 'dance-row' + (d.enabled ? '' : ' off'));
+      var box = document.createElement('input');
+      box.type = 'checkbox';
+      box.checked = !!d.enabled;
+      box.addEventListener('change', function () {
+        call('danceSetDisabled', d.key, !box.checked).then(function (r) {
+          renderDanceToggles(r.ok ? r.value : null);
+        });
+      });
+      row.appendChild(box);
+      row.appendChild(el('span', null, d.name));
+      list.appendChild(row);
+    });
+  }
+
+  function refreshDanceToggles() {
+    return call('danceToggles').then(function (r) {
+      renderDanceToggles(r.ok ? r.value : null);
+      return r;
+    });
+  }
+
   /* v5.5.11 idle pool: rarity tiers the pet's idle animations draw from.
    * Fed by status.idlePool (main computes built-ins + Studio assignment
    * per tier). Empty tiers say so — no fake clips. */
@@ -580,7 +623,7 @@
 
   function refreshAll() {
     return refreshStatus().then(function () {
-      return Promise.all([refreshQueue(), refreshHistory(), refreshAssignments()]);
+      return Promise.all([refreshQueue(), refreshHistory(), refreshAssignments(), refreshDanceToggles()]);
     });
   }
   // Progress events can arrive in bursts — coalesce into one refresh.

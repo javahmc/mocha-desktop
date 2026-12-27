@@ -82,6 +82,10 @@ contextBridge.exposeInMainWorld('mocha', {
   wardrobeState: () => ipcRenderer.invoke('mocha:wardrobe-state'),
   wardrobeWear: (id) => ipcRenderer.invoke('mocha:wardrobe-wear', { id }),
   wardrobeOpen: () => ipcRenderer.invoke('mocha:wardrobe-open'),
+  // v6.1.4 dance rotation toggles (Studio card)
+  danceToggles: () => ipcRenderer.invoke('mocha:dance-toggles'),
+  danceSetDisabled: (key, disabled) =>
+    ipcRenderer.invoke('mocha:dance-set-disabled', { key, disabled: !!disabled }),
   dreamsList: () => ipcRenderer.invoke('mocha:dreams-list'),
   // v5.3 hero startup overlay
   heroDone: () => ipcRenderer.send('mocha:hero-done'),
@@ -141,6 +145,8 @@ contextBridge.exposeInMainWorld('mocha', {
       // quip played, and the pet visibly did nothing. The whole wear
       // chain was dead on every install until this line landed.
       'mocha:outfit',
+      // v6.1.4: dance toggle pushes (config.disabledDances) to the pet.
+      'mocha:dance-config',
     ];
     if (!allowed.includes(channel)) return;
     ipcRenderer.on(channel, (_e, payload) => handler(payload));

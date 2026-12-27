@@ -709,10 +709,33 @@ const DANCE_LANES = {
  * loop is Coffee-designated RARE as a dance, so it draws at 1/5 the
  * rate of a regular pick when it competes in the lane. */
 const DANCE_PICK_WEIGHTS = { 'dance-grok-floor': 0.2 };
+/* v6.1.4 dance toggles (Coffee's ask): he can take individual dances
+ * out of the rotation from the Animation Studio's Dance rotation card.
+ * Main persists the disabled set (config.disabledDances) and pushes it
+ * via mocha:init + 'mocha:dance-config'. Keys are lane state names
+ * ('dance-turn', 'dance-grok-2', ...) plus 'outfit:<id>' for a worn
+ * outfit's own dance (see resolveClipFile). Safety: a lane whose every
+ * dance is disabled falls back to its full pool — she is never left
+ * unable to dance — which also covers "everything disabled". The slow
+ * dance's second job as a rare idle is NOT governed by these toggles. */
+let disabledDances = new Set();
+function applyDanceConfig(cfg) {
+  const list = Array.isArray(cfg) ? cfg : (cfg && cfg.disabled);
+  if (!Array.isArray(list)) return;
+  disabledDances = new Set(list.filter((k) => typeof k === 'string'));
+}
+function enabledDancePool(pool) {
+  if (!disabledDances.size) return pool;
+  const on = pool.filter((s) => !disabledDances.has(s));
+  return on.length ? on : pool;
+}
+if (window.mocha && window.mocha.on) {
+  window.mocha.on('mocha:dance-config', applyDanceConfig);
+}
 let lastDancePick = null;
 let dancePick = 'dance-mid';
 function drawDanceState() {
-  const pool = DANCE_LANES[danceTier] || DANCE_LANES.mid;
+  const pool = enabledDancePool(DANCE_LANES[danceTier] || DANCE_LANES.mid);
   const choices = pool.filter((s) => s !== lastDancePick);
   const list = choices.length ? choices : pool;
   let total = 0;
@@ -724,7 +747,7 @@ function drawDanceState() {
   return dancePick;
 }
 function danceState() {
-  const pool = DANCE_LANES[danceTier] || DANCE_LANES.mid;
+  const pool = enabledDancePool(DANCE_LANES[danceTier] || DANCE_LANES.mid);
   if (!pool.includes(dancePick)) return drawDanceState();
   return dancePick;
 }
@@ -842,7 +865,10 @@ function showStillForState(state) {
 let currentOutfit = 'signature';
 function resolveClipFile(state, assignedHere) {
   if (!assignedHere && currentOutfit && currentOutfit !== 'signature'
-      && state.startsWith('dance')) {
+      && state.startsWith('dance')
+      // v6.1.4: a worn outfit whose dance is toggled off doesn't take
+      // over — she dances the drawn signature state instead.
+      && !disabledDances.has('outfit:' + currentOutfit)) {
     return 'outfits/' + currentOutfit + '-dance.webm';
   }
   return CLIPS[state];
@@ -2067,6 +2093,8 @@ document.addEventListener('contextmenu', (e) => {
   if (init.privacy) speechDnd = !!init.privacy.dnd;
   // v5.5.11 idle animations: config from main (tray toggle + interval).
   if (init.idleAnim) applyIdleAnimConfig(init.idleAnim);
+  // v6.1.4 dance toggles: the persisted disabled set from main.
+  if (init.danceDisabled) applyDanceConfig({ disabled: init.danceDisabled });
   applyConfettiDots(init.confettiDots === true);
   scheduleIdleClip();
 

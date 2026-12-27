@@ -292,6 +292,7 @@ const DEFAULT_CONFIG = {
   idleAnimMinSec: 20,            // randomized gap between idle clips
   idleAnimMaxSec: 60,
   confettiDots: false,           // v5.5.11: pet-window dot backdrop OFF by default (soft gradient instead)
+  disabledDances: [],            // v6.1.4: dance keys excluded from the rotation (Studio Dance rotation card)
   // v5.4 privacy dashboard / gaming perf / DND
   privacyMasterPause: false,     // master pause-all-sensors switch
   perfModeEnabled: false,        // v5.5.2 OFF by default (false positives froze her in Edge)
@@ -3531,6 +3532,53 @@ wardrobeCatalog.registerWardrobeIpc(ipcMain, {
 });
 dreamsModule.registerDreamsIpc(ipcMain, dreamStore);
 
+/* ---------- v6.1.4 dance rotation toggles ----------
+ * Coffee controls which dances are in the rotation from the Animation
+ * Studio's Dance rotation card. The disabled set persists as
+ * config.disabledDances and is pushed to the pet renderer via
+ * mocha:init + 'mocha:dance-config'; the renderer filters every dance
+ * draw (music lanes + manual/forced) and falls back to a lane's full
+ * pool if a lane would end up empty. Keys: signature lane state names,
+ * plus 'outfit:<id>' for a worn outfit's own dance. */
+const SIGNATURE_DANCES = [
+  { key: 'dance-mid', name: 'Fluid Dance' },
+  { key: 'dance-turn', name: 'Turnaround' },
+  { key: 'dance-slow', name: 'Slow Groove' },
+  { key: 'dance-grok-2', name: 'Grok Dance 2' },
+  { key: 'dance-grok-3', name: 'Grok Dance 3' },
+  { key: 'dance-grok-4', name: 'Grok Dance 4' },
+  { key: 'dance-grok-5', name: 'Grok Dance 5' },
+  { key: 'dance-grok-8', name: 'Grok Dance 8' },
+  { key: 'dance-grok-9', name: 'Grok Dance 9' },
+  { key: 'dance-grok-10', name: 'Grok Dance 10' },
+  { key: 'dance-grok-coffee', name: 'Grok Coffee Cut' },
+  { key: 'dance-grok-floor', name: 'Grok Floor Loop (rare)' },
+];
+function danceToggleState() {
+  const disabled = new Set(Array.isArray(config.disabledDances) ? config.disabledDances : []);
+  const dances = SIGNATURE_DANCES.map((d) => ({
+    key: d.key, name: d.name, group: 'Signature dances', enabled: !disabled.has(d.key),
+  }));
+  for (const o of wardrobeCatalog.OUTFITS) {
+    if (o.id === wardrobeCatalog.DEFAULT_OUTFIT_ID || !outfitHasDance(o.id)) continue;
+    const key = 'outfit:' + o.id;
+    dances.push({ key, name: o.name + ' Dance', group: 'Outfit dances', enabled: !disabled.has(key) });
+  }
+  return { dances };
+}
+ipcMain.handle('mocha:dance-toggles', () => danceToggleState());
+ipcMain.handle('mocha:dance-set-disabled', (_e, payload) => {
+  const key = payload && String(payload.key || '');
+  if (key && danceToggleState().dances.some((d) => d.key === key)) {
+    const set = new Set(Array.isArray(config.disabledDances) ? config.disabledDances : []);
+    if (payload.disabled) set.add(key); else set.delete(key);
+    config.disabledDances = [...set];
+    saveConfig();
+    send('mocha:dance-config', { disabled: config.disabledDances });
+  }
+  return danceToggleState();
+});
+
 watchTogether = createWatchTogether({
   getConfig: () => config,
   send, // emits 'mocha:watch' — renderer shows it as a speech quip
@@ -4126,6 +4174,7 @@ ipcMain.handle('mocha:init', () => ({
     minSec: Number(config.idleAnimMinSec) || 20,
     maxSec: Number(config.idleAnimMaxSec) || 60,
   },
+  danceDisabled: Array.isArray(config.disabledDances) ? config.disabledDances : [],
   confettiDots: config.confettiDots === true,
   speechBubbleSeconds: [5,8,15,60,300,0].includes(config.speechBubbleSeconds) ? config.speechBubbleSeconds : 8,
 }));

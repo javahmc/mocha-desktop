@@ -162,6 +162,15 @@ button.primary {
 }
 .assign-row .clip-name.none { color: var(--muted); font-style: italic; }
 
+/* ---------- dance rotation (v6.1.4) ---------- */
+.dance-group { font-weight: 700; margin: 12px 0 6px; }
+.dance-row {
+  display: flex; gap: 8px; align-items: center; cursor: pointer;
+  padding: 4px 2px; font-weight: 400;
+}
+.dance-row input { width: 16px; height: 16px; flex: none; accent-color: var(--pink-deep); }
+.dance-row.off span { color: var(--muted); }
+
 /* ---------- history gallery ---------- */
 .gallery {
   display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
