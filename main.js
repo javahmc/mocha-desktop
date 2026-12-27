@@ -3568,8 +3568,22 @@ function downloadFile(url, dest, onBytes) {
       res.on('data', (chunk) => { seen += chunk.length; onBytes(seen, total); });
       res.pipe(out);
       out.on('finish', () => out.close(() => {
-        fs.renameSync(dest + '.part', dest);
-        resolve();
+        // Tolerant rename: ensure the target dir exists and retry once on
+        // transient Windows FS/AV locks. A failed model download must
+        // reject (fail soft), never throw uncaught and crash the app.
+        try {
+          fs.mkdirSync(path.dirname(dest), { recursive: true });
+          fs.renameSync(dest + '.part', dest);
+          resolve();
+        } catch (e1) {
+          try {
+            fs.renameSync(dest + '.part', dest);
+            resolve();
+          } catch (e2) {
+            try { fs.unlinkSync(dest + '.part'); } catch (_) {}
+            reject(e2);
+          }
+        }
       }));
       out.on('error', reject);
       res.on('error', reject);
