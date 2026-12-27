@@ -289,10 +289,23 @@ function framingKey(file) { return String(file || '').split(/[\\/]/).pop(); }
  * the groove handoff, loop crossfades, and the still on wear/boot.
  * Signature's own assets are the reference and carry no factor.
  * goth-y2k.webp is absent on purpose: that still is fully opaque
- * (no alpha to measure) — pre-existing defect, flagged separately. */
+ * (no alpha to measure) — pre-existing defect, flagged separately.
+ * v6.1.3: 'signature.webp' must NEVER carry a factor here. The file
+ * actually served for the default outfit is mocha-still.webp — the
+ * tall 814x1553 reference still (main's outfitStillDataUrl
+ * special-cases the default outfit) — NOT the square
+ * outfits/signature.webp this table's still factors were measured
+ * from. v6.1.0 keyed the still lookup by outfit id, so the square
+ * factor 1.4440 was applied to the tall still, whose body already
+ * fills the stage height: she presented at ~1.43x stage height,
+ * head cropped by 168-306px at every size, and the head-pat zones
+ * (authored for the contained geometry) landed on her belly. The
+ * other fits serve the exact square file their factor was measured
+ * from, which is why only signature diverged. stillScaleKey()
+ * below keeps the lookup keyed to the file actually served. */
 const ASSET_SCALE = {
   // outfit stills (square canvas, width-limited: hFrac/1.4 on screen)
-  'signature.webp': 1.4440, 'pink-satin.webp': 1.4427,
+  'pink-satin.webp': 1.4427,
   'y2k-baddie.webp': 1.4333, 'lavender-mini.webp': 1.4373,
   'baby-blue-chrome.webp': 1.4333, 'cozy-morning.webp': 1.4173,
   'espresso.webp': 1.4387, 'cold-day.webp': 1.4305,
@@ -316,6 +329,13 @@ function applyAssetScale(el, file) {
   const f = ASSET_SCALE[framingKey(file)] || 1;
   el.style.transform = f !== 1 ? `scale(${f})` : '';
   el.style.transformOrigin = f !== 1 ? '50% 100%' : '';
+}
+/* v6.1.3: scale key for the worn outfit's STILL, naming the file
+ * main actually serves for that outfit (see the ASSET_SCALE note):
+ * the default outfit's still is mocha-still.webp (factor 1, the
+ * reference); every other outfit serves its square outfits/<id>.webp. */
+function stillScaleKey(id) {
+  return !id || id === 'signature' ? 'mocha-still.webp' : id + '.webp';
 }
 function framingOf(file) {
   if (!file) return null;
@@ -1725,7 +1745,7 @@ window.mocha.on('mocha:outfit', (payload) => {
   if (!payload || !payload.stillDataUrl) return;
   stillEl.dataset.fallback = '';
   stillEl.src = payload.stillDataUrl;
-  applyAssetScale(stillEl, (payload.id || 'signature') + '.webp'); // v6.1.0
+  applyAssetScale(stillEl, stillScaleKey(payload.id)); // v6.1.0, key fixed v6.1.3
   // v5.5.23: track the worn outfit so its dance/idle clips take over
   // (resolveClipFile / rebuildIdlePool) and refresh the live stage.
   const nextOutfit = payload.id || 'signature';
@@ -1993,7 +2013,7 @@ document.addEventListener('contextmenu', (e) => {
     } else { stillEl.style.visibility = 'hidden'; } // never broken-image icon
   };
   stillEl.src = init.stillDataUrl || assetUrl('mocha-still.webp');
-  applyAssetScale(stillEl, (init.outfitId || 'signature') + '.webp'); // v6.1.0
+  applyAssetScale(stillEl, stillScaleKey(init.outfitId)); // v6.1.0, key fixed v6.1.3
   if (walkEl) { // v5.5.11 walk cycle (ships in clips-pack overlay)
     walkEl.onload = () => { walkEl.dataset.ok = '1'; };
     walkEl.onerror = () => { walkEl.hidden = true; };
