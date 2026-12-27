@@ -169,6 +169,12 @@ function registerWardrobeIpc(ipcMain, deps) {
   ipcMain.handle('mocha:wardrobe-wear', (_e, payload) => {
     const res = wearOutfit(payload && payload.id,
       { setConfig: d.setConfig, hasDance: d.hasDance });
+    // v6.0.2: a refusal must be UNMISSABLE — the wardrobe window's
+    // status line is easy to overlook, so the pet announces it in her
+    // bubble too. (Success already announces via the outfit quip.)
+    if (!res.ok && typeof d.say === 'function') {
+      try { d.say('🚫 ' + res.error); } catch (_) {}
+    }
     if (res.ok && typeof d.say === 'function') d.say(res.quip);
     if (res.ok && typeof d.onWear === 'function') d.onWear(res.outfit);
     return res.ok

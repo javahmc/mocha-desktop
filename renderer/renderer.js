@@ -115,6 +115,13 @@ const FRAMING_DEFAULTS = {
   'lavender-mini-dance-intro.webm': 'full', 'lavender-mini-dance-groove.webm': 'full',
   'baby-blue-chrome-dance-intro.webm': 'full', 'baby-blue-chrome-dance-groove.webm': 'full',
   'goth-y2k-dance-intro.webm': 'full', 'goth-y2k-dance-groove.webm': 'full',
+  // v6.0.2 outfit catch-up sets (all full-body, keyed + decode-verified).
+  'cozy-morning-dance.webm': 'full', 'cozy-morning-idle.webm': 'full',
+  'espresso-dance.webm': 'full', 'espresso-idle.webm': 'full',
+  'cold-day-dance.webm': 'full', 'cold-day-idle.webm': 'full',
+  'cozy-morning-dance-intro.webm': 'full', 'cozy-morning-dance-groove.webm': 'full',
+  'espresso-dance-intro.webm': 'full', 'espresso-dance-groove.webm': 'full',
+  'cold-day-dance-intro.webm': 'full', 'cold-day-dance-groove.webm': 'full',
 };
 
 /* ================= v5.5.23 loop regions (Coffee's rule) =====
@@ -145,6 +152,11 @@ const LOOP_REGIONS = {
   'lavender-mini-dance.webm': { start: 1.54, end: 4.62 },
   'baby-blue-chrome-dance.webm': { start: 1.71, end: 4.58 },
   'goth-y2k-dance.webm': { start: 1.17, end: 4.25 },
+  // v6.0.2 catch-up sets (windows measured off the keyed frames,
+  // motion/phase analysis like the sets above).
+  'cozy-morning-dance.webm': { start: 0.67, end: 4.17 },
+  'espresso-dance.webm': { start: 2.21, end: 4.46 },
+  'cold-day-dance.webm': { start: 0.50, end: 3.96 },
 };
 const LOOP_XFADE_SEC = 0.35;
 const SEAM_XFADE_SEC = 0.35;
@@ -188,6 +200,10 @@ const GROOVE_LOOPS = {
   'lavender-mini-dance.webm': { intro: 'outfits/lavender-mini-dance-intro.webm', groove: 'outfits/lavender-mini-dance-groove.webm' },
   'baby-blue-chrome-dance.webm': { intro: 'outfits/baby-blue-chrome-dance-intro.webm', groove: 'outfits/baby-blue-chrome-dance-groove.webm' },
   'goth-y2k-dance.webm': { intro: 'outfits/goth-y2k-dance-intro.webm', groove: 'outfits/goth-y2k-dance-groove.webm' },
+  // v6.0.2 catch-up sets get the same boomerang treatment.
+  'cozy-morning-dance.webm': { intro: 'outfits/cozy-morning-dance-intro.webm', groove: 'outfits/cozy-morning-dance-groove.webm' },
+  'espresso-dance.webm': { intro: 'outfits/espresso-dance-intro.webm', groove: 'outfits/espresso-dance-groove.webm' },
+  'cold-day-dance.webm': { intro: 'outfits/cold-day-dance-intro.webm', groove: 'outfits/cold-day-dance-groove.webm' },
 };
 const GROOVE_MANAGED = new Set([
   'dance-intro.webm', 'dance-groove.webm',
@@ -198,6 +214,9 @@ const GROOVE_MANAGED = new Set([
   'lavender-mini-dance-intro.webm', 'lavender-mini-dance-groove.webm',
   'baby-blue-chrome-dance-intro.webm', 'baby-blue-chrome-dance-groove.webm',
   'goth-y2k-dance-intro.webm', 'goth-y2k-dance-groove.webm',
+  'cozy-morning-dance-intro.webm', 'cozy-morning-dance-groove.webm',
+  'espresso-dance-intro.webm', 'espresso-dance-groove.webm',
+  'cold-day-dance-intro.webm', 'cold-day-dance-groove.webm',
 ]);
 /* The walk video lives on its own element (not the dual-video stage),
  * so its region is applied there: REGION_ONLY walks loop [start, end]
@@ -1530,6 +1549,21 @@ window.mocha.on('mocha:outfit', (payload) => {
     currentOutfit = nextOutfit;
     rebuildIdlePool();
     if (currentState) playState(currentState, { force: true });
+  }
+  // v6.0.2: a wear must be VISIBLE on the pet, not just persisted.
+  // If a clip that doesn't belong to the new outfit is covering the
+  // stage (the signature base-idle video, an idle-pool clip), hold
+  // the new outfit's still up for a beat, then resume. Dance states
+  // are exempt: the forced replay above already re-resolves to the
+  // outfit's own dance — the loudest confirmation there is.
+  if (currentState && !String(currentState).startsWith('dance')) {
+    if (currentState === 'idle-clip'
+        && typeof finishIdleClip === 'function') finishIdleClip();
+    const gen0 = animGen;
+    showStillForState(currentState);
+    setTimeout(() => {
+      if (gen0 === animGen) playState(underlyingState(), { force: true });
+    }, 1600);
   }
 });
 

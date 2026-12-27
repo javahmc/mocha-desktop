@@ -133,6 +133,14 @@ contextBridge.exposeInMainWorld('mocha', {
       'mocha:watch', 'mocha:thought', 'mocha:mail', 'mocha:voice-interrupt',
       'mocha:idle-anim-config',
       'mocha:confetti-dots',
+      // v6.0.2: 'mocha:outfit' was MISSING from this allowlist since the
+      // channel was introduced (v5.5.10) — window.mocha.on() silently
+      // dropped every registration, so main's wear events (manual Wear
+      // This + the random outfit switcher) reached the pet's
+      // webContents but no handler ever ran: config persisted, the
+      // quip played, and the pet visibly did nothing. The whole wear
+      // chain was dead on every install until this line landed.
+      'mocha:outfit',
     ];
     if (!allowed.includes(channel)) return;
     ipcRenderer.on(channel, (_e, payload) => handler(payload));

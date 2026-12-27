@@ -1,5 +1,12 @@
 # Changelog
 
+## v6.0.2 — Wear Chain + True Alpha
+
+- **Wear This works again (the headline):** the `mocha:outfit` channel was missing from the preload bridge's listener allowlist, so every wear event from main was silently dropped before it reached the pet — for EVERY outfit, since v5.5.10. Config saved and the quip played, but the pet never swapped. The channel is registered now, a successful wear visibly holds the new outfit's still up for a beat (dances swap straight to the outfit's own dance), and a refused wear is announced in her bubble, not just in the wardrobe window's status line.
+- **The black box is actually dead this time:** the v6.0.0 extras-pack WebMs turned out to have a 100%-opaque alpha plane — their re-encode decoded VP9 with ffmpeg's native decoder, which discards WebM alpha side-data and synthesizes a solid alpha channel. (v6.0.1's decode switch was correctly applied; it just can't recover alpha that isn't in the file.) All 36 extras clips were re-encoded from the alpha-bearing masters with the libvpx decoder forced, and every shipped WebM was verified BY DECODING: each file's alpha plane was extracted and measured (real transparency in every file, no exceptions). The turnaround set uses the staged, frame-exact verified encodes.
+- **Overwrite guard:** the extras overlay can no longer silently replace a file an earlier pack shipped — extraction now skips same-named entries with a loud log warning, the pack itself is built duplicate-free against the earlier packs, and any overlay replacement is reported in the fetch log.
+- **Three more outfits are fully alive:** Cozy Morning, Espresso and Cold Day join the wearable lineup with keyed dance + idle clips and boomerang groove pairs (intro + groove), measured and decode-verified like the original five. That leaves Hot Day, Rainy Day, Sleep Set and Pool Swim still gated on dance renders.
+
 ## v6.0.1 — Dance Variety + Black-Box Fix
 
 - **Dance variety (the headline):** dances are now drawn from per-BPM lane pools instead of a fixed map — the mid lane alternates the signature groove and the turnaround (never the same pick twice in a row), and a continuous music session re-draws every ~25 seconds, since playlist gaps never break the session for the old every-3rd-start rule. Manual dances (♪ / Ctrl+Shift+D / tray) draw from the pool too.

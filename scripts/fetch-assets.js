@@ -48,7 +48,9 @@ function crc32(buf) {
   return (c ^ -1) >>> 0;
 }
 
-function extractZip(buf, destRoot) {
+function extractZip(buf, destRoot, opts = {}) {
+  const skipped = [];
+  const overwritten = [];
   // Locate End Of Central Directory record (scan back over max comment).
   let eocd = -1;
   const minPos = Math.max(0, buf.length - 22 - 0xffff);
@@ -87,15 +89,24 @@ function extractZip(buf, destRoot) {
     else if (method === 8) data = zlib.inflateRawSync(comp);
     else throw new Error('unsupported zip method ' + method + ' for ' + name);
     if (crc32(data) !== crc) throw new Error('CRC mismatch for ' + name);
+    // v6.0.2 overwrite guard: an overlay must never SILENTLY replace a
+    // file an earlier pack already extracted — the v6.0.0 extras
+    // overlay overwrote 36 healthy clips-pack WebMs with encodes whose
+    // alpha plane was 100% opaque (the black-box bug), and nothing
+    // logged a word. Overlays that pass { noOverwrite: true } skip
+    // existing files entirely; every overwrite/skip is reported.
+    const exists = fs.existsSync(dest) && fs.statSync(dest).size > 0;
+    if (exists && opts.noOverwrite) { skipped.push(name); continue; }
+    if (exists) overwritten.push(name);
     fs.mkdirSync(path.dirname(dest), { recursive: true });
     fs.writeFileSync(dest, data);
     extracted++;
   }
-  return extracted;
+  return { extracted, skipped, overwritten };
 }
 
-const n = extractZip(zip, root);
-console.log('[fetch-assets] extracted', n, 'files');
+const baseRes = extractZip(zip, root);
+console.log('[fetch-assets] extracted', baseRes.extracted, 'files');
 
 // Optional overlay pack (clips-pack/): smaller, frequently-updated clips
 // (the re-matted WebMs) layered over the main pack so a clip refresh does
@@ -109,7 +120,11 @@ if (fs.existsSync(clipsDir)) {
       .replace(/\s+/g, '');
     const czip = Buffer.from(cb64, 'base64');
     const cn = extractZip(czip, root);
-    console.log('[fetch-assets] clips-pack overlay extracted', cn, 'files');
+    console.log('[fetch-assets] clips-pack overlay extracted', cn.extracted, 'files');
+    if (cn.overwritten.length) {
+      console.log('[fetch-assets] clips-pack overlay replaced earlier-pack files:',
+        cn.overwritten.join(', '));
+    }
   }
 }
 
@@ -125,8 +140,17 @@ if (fs.existsSync(extrasDir)) {
       .join('\n').split('\n').filter((l) => !l.startsWith('#')).join('')
       .replace(/\s+/g, '');
     const ezip = Buffer.from(eb64, 'base64');
-    const en = extractZip(ezip, root);
-    console.log('[fetch-assets] extras-pack overlay extracted', en, 'files');
+    // v6.0.2: extras is the last, most-volatile overlay — it may ADD
+    // files but never replace one an earlier pack shipped (see the
+    // overwrite guard above). The pack is also built duplicate-free
+    // against the earlier packs; any collision is a build error and
+    // is logged loudly here, never silently applied.
+    const en = extractZip(ezip, root, { noOverwrite: true });
+    console.log('[fetch-assets] extras-pack overlay extracted', en.extracted, 'files');
+    if (en.skipped.length) {
+      console.error('[fetch-assets] WARNING: extras-pack entries SKIPPED because an earlier pack already ships them:',
+        en.skipped.join(', '));
+    }
   }
 }
 
