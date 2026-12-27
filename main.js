@@ -4161,10 +4161,10 @@ if (!gotLock) {
       const curVersion = app.getVersion();
       if (state.lastVersion && state.lastVersion !== curVersion) {
         setTimeout(() => send('mocha:quip',
-          'Updated to v' + curVersion + ' ✦ brand-new dance, drawn from my '
-          + 'reference — solid arms, my actual face, no more ghost. Plus my '
-          + 'cloned voice warms up at launch now, and she is no longer '
-          + 'shouting. You are welcome.'), 3500);
+          'Updated to v' + curVersion + ' ✦ updates are fully silent now — '
+          + 'no installer wizard, no clicking through anything. When an '
+          + 'update lands and you\'re away, I just upgrade myself and pop '
+          + 'back up. You never have to babysit an install again.'), 3500);
       }
       state.lastVersion = curVersion; saveState();
     } catch (_) {}

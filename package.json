@@ -15,7 +15,7 @@
     "dist:win": "electron-builder --win nsis portable --publish never",
     "package:win": "electron-packager . MochaDesktop --platform=win32 --arch=x64 --out=dist --overwrite --prune=true --asar.unpackDir=\"{assets,helpers,workflows}\" --ignore=\"^/(dist|assets-pack|INTEGRATION-.*\\.md)($|/)\""
   },
-  "version": "5.5.20",
+  "version": "5.5.21",
   "dependencies": {
     "electron-updater": "^6.3.9"
   },
@@ -51,10 +51,9 @@
     },
     "nsis": {
       "artifactName": "${productName}-Setup-${version}.${ext}",
-      "oneClick": false,
+      "oneClick": true,
       "perMachine": false,
       "allowElevation": false,
-      "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,
       "deleteAppDataOnUninstall": false,
       "runAfterFinish": true,

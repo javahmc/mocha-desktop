@@ -2,8 +2,13 @@
 /* Auto-update via electron-updater + GitHub Releases (javahmc/mocha-desktop).
  * Checks on launch, every 6 h, and from the tray. Downloads in the
  * background, announces in the speech bubble, installs on quit by default
- * (tray toggle) or immediately via "Restart to update". Offline, no
- * releases yet, dev/portable builds: all fail quietly, never block launch. */
+ * (tray toggle) or immediately via "Restart to update". Installs are
+ * SILENT end-to-end (v5.5.21): the NSIS target is a oneClick installer
+ * and quitAndInstall runs with isSilent=true, so an update applies with
+ * no wizard, no prompts — Coffee can be away from the PC. The idle/DND/
+ * gaming guards in main.js still decide WHEN a restart happens; silent
+ * only removes the installer UI. Offline, no releases yet, dev/portable
+ * builds: all fail quietly, never block launch. */
 let autoUpdater = null;
 try { ({ autoUpdater } = require('electron-updater')); } catch (_) { /* not installed (dev) */ }
 
@@ -69,7 +74,11 @@ function restartToUpdate() {
     // markers) BEFORE the installer relaunches her — v5.5.4 left the old
     // process alive beside the new one.
     if (opts.onBeforeInstall) { try { opts.onBeforeInstall(); } catch (_) {} }
-    autoUpdater.quitAndInstall(false, true);
+    // isSilent=true (v5.5.21): the oneClick NSIS installer runs with /S —
+    // no wizard pages, no clicks needed. isForceRunAfter=true relaunches
+    // her when the install finishes. (The install-on-quit path is silent
+    // inside electron-updater already.)
+    autoUpdater.quitAndInstall(true, true);
     return true;
   }
   return false;
