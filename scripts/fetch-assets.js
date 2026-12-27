@@ -96,6 +96,22 @@ function extractZip(buf, destRoot) {
 const n = extractZip(zip, root);
 console.log('[fetch-assets] extracted', n, 'files');
 
+// Optional overlay pack (clips-pack/): smaller, frequently-updated clips
+// (the re-matted WebMs) layered over the main pack so a clip refresh does
+// not require re-pushing the full ~110MB asset pack.
+const clipsDir = path.join(root, 'clips-pack');
+if (fs.existsSync(clipsDir)) {
+  const cparts = fs.readdirSync(clipsDir).filter((f) => f.includes('.b64')).sort();
+  if (cparts.length) {
+    const cb64 = cparts.map((f) => fs.readFileSync(path.join(clipsDir, f), 'utf8'))
+      .join('\n').split('\n').filter((l) => !l.startsWith('#')).join('')
+      .replace(/\s+/g, '');
+    const czip = Buffer.from(cb64, 'base64');
+    const cn = extractZip(czip, root);
+    console.log('[fetch-assets] clips-pack overlay extracted', cn, 'files');
+  }
+}
+
 const missing = required.filter((x) => !fs.existsSync(path.join(assetsDir, x)) ||
   fs.statSync(path.join(assetsDir, x)).size === 0);
 if (missing.length) {

@@ -22,19 +22,21 @@ const SCENES = [
   { id: 'beach',   name: 'Beach Sunset',       file: 'ambient-beach.webp',   video: 'ambient-beach.mp4',   kb: 'kb-left', day: 4, night: 2 },
   { id: 'study',   name: 'Lofi Study Desk',    file: 'ambient-study.webp',   video: 'ambient-study.mp4',   kb: 'kb-zoom', day: 3, night: 3 },
   // v5.3 music super-idle hero dance: weight 0 = mood-only, never random.
-  { id: 'dance',   name: 'Dance Party ♪',      file: '../mocha-still.webp', video: '../dance.webm',        kb: '',        day: 0, night: 0 },
+  { id: 'danceroom', name: 'Dance Room ♪',    file: 'ambient-bedroom.webp', video: '', kb: '', day: 2, night: 3 },
 ];
 
 const prefs = {
   random: true,        // random scene switching
   sleepTimerMin: 0,    // 0 = off, else 30/60/90
+  sleepSequence: false, // UNDECIDED idea, OFF by default: sleep timer end -> goes-to-bed scene instead of black
+  danceRoomClip: 'auto', // auto = shuffle within BPM tier; or a specific clip key
   clock: false,        // minimal clock overlay
   weather: true,       // hourly cached Orlando weather tint (no GPS); PC is plugged in
   audio: false,        // ambient sound loops (synthesized, off by default)
   volume: 0.5,
   particles: true,     // sparkle/rain/steam particle overlay
   parallax: true,      // mouse parallax
-  scene: 'cheeks',
+  scene: 'cheeks',  // saved 'dance' (removed Dance Party) migrates to 'danceroom' at load
   weatherWindow: true, // v4 rain-on-glass / fog heart overlay
   weatherShowTemp: true,
   mood: 'auto',        // v5.3 idle mood profile (auto|dance|cozy|scenes|cheeks|off)
@@ -91,6 +93,35 @@ function sceneMedia(scene) {
   img.src = sceneSrc(scene.file);
   img.alt = scene.name;
   wrap.appendChild(img);
+  if (scene.id === 'danceroom') {
+    // A PLACE, not a transparent party: bedroom bg + Mocha overlay clip.
+    // Idle clip when no music; dance clip (BPM tier) when music plays.
+    wrap.classList.add('danceroom');
+    const ov = document.createElement('video');
+    ov.className = 'danceroom-overlay';
+    ov.muted = true; ov.loop = true; ov.playsInline = true; ov.autoplay = true;
+    ov.src = sceneSrc('../idle.webm');
+    ov.addEventListener('error', () => ov.remove());
+    wrap.appendChild(ov);
+    const pr = ov.play(); if (pr && pr.catch) pr.catch(() => {});
+  }
+  if (scene.id === 'cheeks') {
+    // Procedural life for the glass scene (true render comes via Studio):
+    // breathing scale, slow smudge drift, periodic blink overlay.
+    wrap.classList.add('cheeks-fx');
+    const smudge = document.createElement('div');
+    smudge.className = 'cheeks-smudge';
+    wrap.appendChild(smudge);
+    const blink = document.createElement('div');
+    blink.className = 'cheeks-blink';
+    wrap.appendChild(blink);
+    // Eye tracking FIRST TEST (cheeks scene): pupil dots drift toward
+    // the cursor, subtle (max ~7px), blink overlay stays on top.
+    const pupils = document.createElement('div');
+    pupils.className = 'cheeks-pupils';
+    pupils.innerHTML = '<span class="pupil p-left"></span><span class="pupil p-right"></span>';
+    wrap.appendChild(pupils);
+  }
   if (scene.video) {
     const vid = document.createElement('video');
     vid.src = sceneSrc(scene.video);
@@ -100,6 +131,11 @@ function sceneMedia(scene) {
     vid.style.cssText = 'position:absolute;inset:0;opacity:0;transition:opacity 1.8s ease';
     vid.addEventListener('canplay', () => { vid.style.opacity = '1'; img.style.visibility = 'hidden'; });
     vid.addEventListener('error', () => vid.remove());
+    // Playback watchdog: loop attr alone is not enough — if the video
+    // ends or stalls while its layer is visible, restart it.
+    vid.addEventListener('ended', () => {
+      try { vid.currentTime = 0; const pr = vid.play(); if (pr && pr.catch) pr.catch(() => {}); } catch (_) {}
+    });
     wrap.style.position = 'relative';
     wrap.appendChild(vid);
     const p = vid.play();
@@ -114,7 +150,7 @@ function showScene(idx, announce = true) {
   prefs.scene = scene.id;
   const next = layers[1 - activeLayer];
   const cur = layers[activeLayer];
-  next.className = 'layer' + (scene.kb ? ' ' + scene.kb : '') + (scene.id === 'dance' ? ' dance-party' : '');
+  next.className = 'layer' + (scene.kb ? ' ' + scene.kb : '');
   next.innerHTML = '';
   next.appendChild(sceneMedia(scene));
   // force reflow so the crossfade transition runs
@@ -131,9 +167,18 @@ function showScene(idx, announce = true) {
   }
   savePrefs();
   if (window.MochaWallpaperGL) MochaWallpaperGL.setScene(scene.id);
-  if (prefs.wallpaperGl) {
-    document.querySelectorAll('.layer video').forEach((v) => v.pause());
-  }
+  // Scene cycling must (re)start the incoming scene's video. Previously
+  // wallpaperGl paused ALL videos incl. the new scene, so a scene played
+  // once and came back as a poster/still after cycling away and back.
+  const glActive = document.querySelector('#stage.mwgl-active');
+  document.querySelectorAll('.layer video').forEach((v) => {
+    const inNext = next.contains(v);
+    if (inNext && !glActive) {
+      if (v.paused) { const pr = v.play(); if (pr && pr.catch) pr.catch(() => {}); }
+    } else if (!inNext) {
+      v.pause();
+    }
+  });
   if (prefs.audio) startAudio();
 }
 
@@ -211,6 +256,16 @@ function armSleepTimer() {
   clearTimeout(sleepTimer);
   if (!prefs.sleepTimerMin) return;
   sleepTimer = setTimeout(() => {
+    if (prefs.sleepSequence) {
+      // Goes-to-bed: transition to the sleepwear (bedroom) scene, deep
+      // dim, no blackout. Toggle is OFF by default (B key in hint bar).
+      const bed = SCENES.findIndex((x) => x.id === 'bedroom');
+      if (bed >= 0) showScene(bed);
+      document.body.classList.add('sleep-sequence-on');
+      flashHint('Sleep sequence: goodnight, Coffee 🌙 (any key wakes)');
+      blackedOut = true; // reuse wake-on-input path, minus the black
+      return;
+    }
     blackedOut = true;
     $('blackout').classList.add('on');
   }, prefs.sleepTimerMin * 60 * 1000);
@@ -219,6 +274,7 @@ function armSleepTimer() {
 function wake() {
   if (!blackedOut) return false;
   blackedOut = false;
+  document.body.classList.remove('sleep-sequence-on');
   $('blackout').classList.remove('on');
   armSleepTimer();
   return true;
@@ -371,6 +427,65 @@ function startAudio() {
   } catch (_) { /* audio unavailable: stay silent */ }
 }
 
+function hintText() {
+  return '← → scenes  ·  R random  ·  T sleep timer  ·  B sleep sequence: '
+    + (prefs.sleepSequence ? 'ON' : 'OFF')
+    + '  ·  C clock  ·  A audio  ·  P particles: ' + (prefs.particles ? 'ON' : 'OFF') + '  ·  V dance clip  ·  Esc / click center to exit';
+}
+
+/* ---------- Dance Room ---------- */
+// Auto mode: shuffle per BPM tier — clips assigned to slow/mid/fast
+// shuffle within the current tier, switching as BPM changes. Manual
+// pick (V key) pins one clip. Studio-rendered dance clips slot in by
+// assigning dance-slow/mid/fast states (files land in assets/).
+const DANCE_TIERS = {
+  slow: ['../dance.webm'],
+  mid: ['../dance.webm'],
+  fast: ['../dance.webm'],
+};
+let danceRoomTier = ''; let danceRoomLastClip = '';
+function danceRoomPickClip(bpm) {
+  const tier = bpm < 90 ? 'slow' : (bpm <= 125 ? 'mid' : 'fast');
+  if (prefs.danceRoomClip !== 'auto') return { tier, clip: prefs.danceRoomClip };
+  const pool = DANCE_TIERS[tier] || DANCE_TIERS.mid;
+  let clip = pool[Math.floor(Math.random() * pool.length)];
+  if (pool.length > 1 && clip === danceRoomLastClip) {
+    clip = pool[(pool.indexOf(clip) + 1) % pool.length];
+  }
+  return { tier, clip };
+}
+function danceRoomOnMusic(e) {
+  const ov = document.querySelector('.layer.visible .danceroom-overlay');
+  if (!ov) return;
+  const playing = e && (e.playing || e.bpm);
+  if (!playing) {
+    if (!ov.src.includes('idle.webm')) { ov.src = sceneSrc('../idle.webm'); const pr = ov.play(); if (pr && pr.catch) pr.catch(() => {}); }
+    danceRoomTier = '';
+    return;
+  }
+  const bpm = e.bpm || 120;
+  const { tier, clip } = danceRoomPickClip(bpm);
+  const want = sceneSrc(clip);
+  if (tier !== danceRoomTier || !ov.src.includes(clip.split('/').pop())) {
+    danceRoomTier = tier; danceRoomLastClip = clip;
+    ov.src = want;
+  }
+  ov.playbackRate = Math.min(1.6, Math.max(0.6, bpm / 120));
+  if (ov.paused) { const pr = ov.play(); if (pr && pr.catch) pr.catch(() => {}); }
+}
+
+/* ---------- eye tracking (cheeks first test) ---------- */
+let eyeTarget = { x: 0, y: 0 };
+document.addEventListener('mousemove', (e) => {
+  eyeTarget.x = (e.clientX / Math.max(1, window.innerWidth) - 0.5) * 2;
+  eyeTarget.y = (e.clientY / Math.max(1, window.innerHeight) - 0.5) * 2;
+});
+setInterval(() => {
+  document.querySelectorAll('.layer.visible .cheeks-pupils').forEach((el) => {
+    el.style.transform = `translate(${(eyeTarget.x * 7).toFixed(1)}px, ${(eyeTarget.y * 5).toFixed(1)}px)`;
+  });
+}, 50);
+
 /* ---------- interaction ---------- */
 function flashHint(text) {
   const el = $('hint');
@@ -381,7 +496,7 @@ function flashHint(text) {
   hintTimer = setTimeout(() => {
     el.classList.remove('show');
     document.body.classList.remove('show-cursor');
-    el.textContent = '← → scenes  ·  R random  ·  T sleep timer  ·  C clock  ·  A audio  ·  P particles  ·  Esc / click center to exit';
+    el.textContent = hintText();
   }, 3600);
 }
 
@@ -404,6 +519,21 @@ document.addEventListener('keydown', (e) => {
       flashHint(prefs.random ? 'Random scene switching on' : 'Random switching off — this scene stays');
       break;
     case 't': case 'T': cycleSleepTimer(); break;
+    case 'v': case 'V': {
+      const opts = ['auto', '../dance.webm'];
+      const i = opts.indexOf(prefs.danceRoomClip);
+      prefs.danceRoomClip = opts[(i + 1) % opts.length]; savePrefs();
+      flashHint(prefs.danceRoomClip === 'auto'
+        ? 'Dance Room clips: Auto (shuffle per BPM tier)'
+        : 'Dance Room clip pinned: ' + prefs.danceRoomClip.split('/').pop());
+      break;
+    }
+    case 'b': case 'B':
+      prefs.sleepSequence = !prefs.sleepSequence; savePrefs();
+      flashHint('Sleep sequence ' + (prefs.sleepSequence
+        ? 'ON — sleep timer end takes her to bed (sleepwear scene)'
+        : 'OFF — sleep timer fades to black'));
+      break;
     case 'c': case 'C':
       prefs.clock = !prefs.clock; tickClock(); savePrefs();
       flashHint(prefs.clock ? 'Clock on' : 'Clock off');
@@ -422,7 +552,13 @@ document.addEventListener('keydown', (e) => {
       break;
     case 'p': case 'P':
       prefs.particles = !prefs.particles; savePrefs();
-      flashHint(prefs.particles ? 'Particles on' : 'Particles off');
+      // The visible particles usually come from the GPU wallpaper layer,
+      // which captured prefs.particles at init — propagate the toggle or
+      // P appears to do nothing. Canvas layer honors prefs directly.
+      if (window.MochaWallpaperGL && MochaWallpaperGL.setParticles) {
+        MochaWallpaperGL.setParticles(prefs.particles);
+      }
+      flashHint(prefs.particles ? 'Particles ON' : 'Particles OFF');
       break;
     case 'w': case 'W':
       prefs.weather = !prefs.weather; applyWeather();
@@ -529,19 +665,36 @@ async function boot() {
       stageEl: $('stage'),
     }});
   }
+  // Ambient startup reliability: GL attach is a lottery on some launches
+  // (canvas present but loop stalled -> frozen poster, no particles).
+  // Verify the GL loop is actually producing frames shortly after launch;
+  // if not, tear it down deterministically and run classic mode: visible
+  // scene video playing + canvas particles per prefs.
+  setTimeout(() => {
+    const gl = window.MochaWallpaperGL;
+    const stage = $('stage');
+    if (gl && prefs.wallpaperGl && stage.classList.contains('mwgl-active')) {
+      const st = gl.getState();
+      if (!st.running || !(st.fps > 0)) {
+        console.warn('[ambient] GL stalled at startup, falling back to classic');
+        try { gl.destroy(); } catch (_) {}
+        stage.classList.remove('mwgl-active');
+      } else if (gl.setParticles) {
+        gl.setParticles(prefs.particles); // particles state consistent per launch
+      }
+    }
+    if (!stage.classList.contains('mwgl-active')) {
+      document.querySelectorAll('.layer.visible video').forEach((v) => {
+        if (v.paused) { const pr = v.play(); if (pr && pr.catch) pr.catch(() => {}); }
+      });
+    }
+  }, 900);
   if (prefs.behindIcons) document.body.classList.add('mwgl-behind-icons');
   if (window.mocha && window.mocha.on) {
     window.mocha.on('mocha:wallpaper-music', (e) => {
       if (window.MochaWallpaperGL) MochaWallpaperGL.setMusic(e);
-      // v5.3 dance-party mood: BPM-sync the hero dance clip + keep it
-      // playing even when the GL wallpaper layer pauses scene videos.
-      if (SCENES[currentIdx] && SCENES[currentIdx].id === 'dance') {
-        document.querySelectorAll('.layer.visible video').forEach((v) => {
-          if (e && e.bpm) {
-            v.playbackRate = Math.min(1.6, Math.max(0.6, e.bpm / 120));
-          }
-          if (v.paused) { const pr = v.play(); if (pr && pr.catch) pr.catch(() => {}); }
-        });
+      if (SCENES[currentIdx] && SCENES[currentIdx].id === 'danceroom') {
+        danceRoomOnMusic(e);
       }
     });
     window.mocha.on('mocha:wallpaper-cursor', (c) => {

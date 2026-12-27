@@ -7,7 +7,7 @@ const path = require('path');
 const studioModule = require('../modules/animation-studio');
 const {
   createAnimationStudio, registerAnimationStudioIpc, STUDIO_STATES,
-  OVERNIGHT_PRESETS, PRESETS, buildWanWorkflow, buildLtxWorkflow, setupGuide,
+  OVERNIGHT_PRESETS, PRESETS, buildWanWorkflow, buildWanAnimateWorkflow, buildLtxWorkflow, setupGuide,
 } = studioModule;
 
 let failures = 0;
@@ -185,14 +185,23 @@ function makeStudio(overrides) {
   ok('states list', STUDIO_STATES.includes('startup') &&
     STUDIO_STATES.includes('custom') && STUDIO_STATES.length === 11 &&
     STUDIO_STATES.includes('dance-slow') && STUDIO_STATES.includes('dance-fast'));
-  ok('overnight presets: 11 incl BPM dance tiers + mechanic, locked style, hero keeps scene',
-    OVERNIGHT_PRESETS.length === 11 &&
+  ok('overnight presets: 12 incl BPM tiers + mechanic + tiktok transfer, locked style',
+    OVERNIGHT_PRESETS.length === 12 &&
+    OVERNIGHT_PRESETS.some((p) => p.id === 'tiktok-dance-transfer' &&
+      p.motionTransfer && p.requiresReferenceVideo) &&
     ['dance-slow','dance-mid','dance-fast'].every((id) =>
       OVERNIGHT_PRESETS.some((p) => p.id === id && p.state === id)) &&
     OVERNIGHT_PRESETS.every((p) => /mocha-brown skin/.test(p.prompt) &&
       /locs/.test(p.prompt) && /soft belly, no abs/.test(p.prompt)) &&
     OVERNIGHT_PRESETS[0].keyBackground === false &&
     OVERNIGHT_PRESETS[0].state === 'startup');
+  const aw = buildWanAnimateWorkflow({ id: 'j1', state: 'dance-fast',
+    preset: 'portrait', referenceFilename: 'mocha-still.webp',
+    referenceVideoFilename: 'ref.mp4', prompt: 'dance', keyBackground: true });
+  ok('wan animate workflow: reference image + pose video nodes',
+    Object.values(aw).some((n) => n.class_type === 'WanAnimateToVideo') &&
+    Object.values(aw).some((n) => n.class_type === 'LoadVideo' &&
+      n.inputs.file === 'ref.mp4'));
   const guide = setupGuide();
   ok('setupGuide covers nodes/models/folders/vram/times',
     guide.includes('ComfyUI-GGUF') && guide.includes('city96') &&

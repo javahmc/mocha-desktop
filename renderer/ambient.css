@@ -133,9 +133,29 @@ body.show-cursor { cursor: default; }
 
 #rain { display: none; } /* v4: superseded by weather-window canvas droplets */
 /* v5.5.2 Dance Party: full body contain with margin on stage backdrop */
-.layer.dance-party { inset: 0; background:
-  radial-gradient(ellipse at 50% 35%, #831843 0%, #500724 45%, #1a0510 100%); }
-.layer.dance-party video, .layer.dance-party img {
-  object-fit: contain; padding: 4vh 0; animation: none;
-  filter: drop-shadow(0 0 60px rgba(244,114,182,.45));
-}
+
+/* Cheeks/glass procedural life + sleep sequence */
+.cheeks-fx > img, .cheeks-fx > video { animation: cheeks-breathe 6s ease-in-out infinite; }
+@keyframes cheeks-breathe { 0%,100% { transform: scale(1) translateY(0); } 50% { transform: scale(1.015) translateY(-4px); } }
+.cheeks-smudge { position:absolute; inset:0; pointer-events:none;
+  background: radial-gradient(ellipse 45% 35% at 30% 60%, rgba(255,255,255,.10), transparent 70%);
+  animation: cheeks-smudge-drift 26s ease-in-out infinite alternate; }
+@keyframes cheeks-smudge-drift { from { transform: translate(-3%, 1%) scale(1); opacity:.5; } to { transform: translate(4%, -2%) scale(1.15); opacity:.9; } }
+.cheeks-blink { position:absolute; left:0; right:0; top:34%; height:9%; pointer-events:none;
+  background: linear-gradient(180deg, transparent, rgba(40,16,28,.55) 45%, rgba(40,16,28,.55) 55%, transparent);
+  opacity:0; animation: cheeks-blink 5.2s ease-in-out infinite; }
+@keyframes cheeks-blink { 0%, 92%, 100% { opacity:0; } 94%, 96% { opacity:.85; } }
+body.sleep-sequence-on .layer { filter: brightness(.55) saturate(.85); transition: filter 3s ease; }
+
+/* Dance Room: a place — bg scene + centered overlay dancer */
+.danceroom-overlay { position:absolute; left:50%; bottom:0; transform:translateX(-50%);
+  height:82%; width:auto; pointer-events:none; }
+
+/* Eye tracking (cheeks): pupil dots over the art, positions approximate
+   for the locked hero art; drift is driven from ambient.js mousemove. */
+.cheeks-pupils { position:absolute; inset:0; pointer-events:none; transition:transform .12s ease-out; }
+.cheeks-pupils .pupil { position:absolute; width:3.2%; aspect-ratio:1; border-radius:50%;
+  background: radial-gradient(circle at 42% 38%, #fff 0 12%, #2a121e 30% 70%, #12060d 100%);
+  opacity:.85; }
+.cheeks-pupils .p-left { left:50.2%; top:27.5%; }
+.cheeks-pupils .p-right { left:60.8%; top:30%; }

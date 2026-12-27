@@ -232,6 +232,7 @@ const DEFAULT_CONFIG = {
   dndStart: '22:00',
   dndEnd: '07:00',
   dndAutoFullscreen: true,
+  shrinkOnFullscreen: false,     // explicit toggle, OFF: fullscreen apps never resize her
   dndAutoInterview: true,
   dndKeywords: null,             // null = lifecycle defaults
   speechBubbleSeconds: 8,
@@ -1563,6 +1564,13 @@ function buildMenu() {
       })),
     },
     {
+      label: 'Shrink when fullscreen app',
+      type: 'checkbox',
+      checked: config.shrinkOnFullscreen === true,
+      click: () => setPrivacyToggle('shrinkOnFullscreen',
+        config.shrinkOnFullscreen !== true),
+    },
+    {
       label: perfActive ? '🎮 Gaming performance mode: ACTIVE' : 'Gaming performance mode (fullscreen)',
       type: 'checkbox',
       checked: config.perfModeEnabled !== false,
@@ -2369,6 +2377,7 @@ function privacySnapshot() {
       scheduleEnabled: !!config.dndScheduleEnabled,
       start: config.dndStart || '22:00', end: config.dndEnd || '07:00',
       dndAutoFullscreen: config.dndAutoFullscreen !== false,
+      shrinkOnFullscreen: config.shrinkOnFullscreen === true,
       dndAutoInterview: config.dndAutoInterview !== false,
       held: heldTracker.snapshot(),
     },
@@ -2456,7 +2465,7 @@ function privacySnapshot() {
 
 function setPrivacyToggle(key, value) {
   const boolKeys = ['privacyMasterPause', 'perfModeEnabled', 'dndEnabled',
-    'dndScheduleEnabled', 'dndAutoFullscreen', 'dndAutoInterview',
+    'dndScheduleEnabled', 'dndAutoFullscreen', 'dndAutoInterview', 'shrinkOnFullscreen',
     'voiceWakeWordEnabled', 'faceTrackEnabled', 'screenAware',
     'musicEnabled', 'gameCommentaryEnabled', 'gremlinWindowPerch'];
   if (boolKeys.includes(key)) config[key] = !!value;
@@ -2466,6 +2475,10 @@ function setPrivacyToggle(key, value) {
   } else return privacySnapshot();
   saveConfig();
   // Apply immediately.
+  if (key === 'shrinkOnFullscreen' && !value && dndPrevSize
+      && win && !win.isDestroyed()) {
+    setScale(dndPrevSize, false); dndPrevSize = null; // unshrink right away
+  }
   if (key === 'screenAware') { scheduleScreenAware(); broadcastScreenAware(); }
   if (key === 'privacyMasterPause') {
     scheduleScreenAware();
@@ -2551,8 +2564,13 @@ function setDnd(active, reason) {
   dndReason = active ? reason : '';
   if (active) {
     cancelMovement();
-    sendRaw('mocha:perf-mode', { active: true, dnd: true }); // small + still
-    if (win && !win.isDestroyed() && state.size !== 'S') { dndPrevSize = state.scale || 1; setSize('S'); }
+    sendRaw('mocha:perf-mode', { active: true, dnd: true }); // still (+ small only if shrink toggle on)
+    // Shrink is fullscreen-triggered only, and only when Coffee explicitly
+    // enabled 'Shrink when fullscreen app' (default OFF, persisted).
+    if (config.shrinkOnFullscreen === true && reason === 'fullscreen'
+        && win && !win.isDestroyed() && state.size !== 'S') {
+      dndPrevSize = state.scale || 1; setSize('S');
+    }
   } else {
     if (!perfActive) sendRaw('mocha:perf-mode', { active: false });
     if (dndPrevSize && win && !win.isDestroyed()) { setScale(dndPrevSize, false); dndPrevSize = null; }
@@ -3000,7 +3018,7 @@ function moodAmbientPrefs() {
   const mood = effectiveMood(superIdleAmbient);
   switch (mood) {
     case 'dance':
-      return { mood, superIdle: true, moodScene: 'dance', moodLock: true, random: false,
+      return { mood, superIdle: true, moodScene: 'danceroom', moodLock: true, random: false,
         particles: true, sleepTimerMin: 0 };
     case 'cozy':
       return { mood, superIdle: true, moodScene: '', moodLock: false, random: true };

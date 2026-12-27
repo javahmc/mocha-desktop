@@ -240,6 +240,21 @@ const OVERNIGHT_PRESETS = [
       + 'fixing a glowing pink laptop, sparks and star confetti popping, tongue-out '
       + 'concentrated grin, locs in a high ponytail with star clips, loopable'),
   },
+  {
+    // Coffee-approved backlog: supply a reference dance video (single
+    // person, full body, plain background, 5-10s); Wan Animate transfers
+    // the motion onto locked Mocha art. Assign result to any BPM tier
+    // (dance-slow/mid/fast) in the gallery. Needs referenceVideo, so it
+    // is NOT part of the default overnight pack enqueue.
+    id: 'tiktok-dance-transfer', label: 'TikTok dance transfer — your reference video → Mocha',
+    state: 'dance-mid', preset: 'portrait', backend: 'wan', keyBackground: true,
+    motionTransfer: true, requiresReferenceVideo: true,
+    referenceVideoGuide: 'Single person, full body in frame, plain background, 5-10 seconds, steady camera. Your video stays on this PC; only the motion is transferred onto Mocha.',
+    prompt: presetPrompt(
+      'full body dancing, exactly following the reference dance motion and ' +
+      'timing, locs and belly chain swinging with the movement, confident ' +
+      'grin at camera, loopable dance cycle'),
+  },
 ];
 
 /* Model filenames the workflows expect (see setupGuide for sources). */
@@ -249,12 +264,16 @@ const MODELS = {
   wanClip: 'umt5_xxl_fp8_e4m3fn_scaled.safetensors',
   wanVae: 'wan_2.1_vae.safetensors',
   ltxCheckpoint: 'ltxv-2b-0.9.8-distilled-fp8.safetensors',
+  wanAnimate: 'wan2.2_animate_14B_Q4_K_S.gguf', // TikTok dance transfer
 };
 
 const REQUIRED_NODES = {
   wan: ['UnetLoaderGGUF', 'CLIPLoader', 'VAELoader', 'LoadImage',
     'CLIPTextEncode', 'WanImageToVideo', 'ModelSamplingSD3',
     'KSamplerAdvanced', 'VAEDecode', 'CreateVideo', 'SaveVideo'],
+  animate: ['UnetLoaderGGUF', 'CLIPLoader', 'VAELoader', 'LoadImage',
+    'LoadVideo', 'GetVideoComponents', 'WanAnimateToVideo',
+    'CLIPTextEncode', 'KSamplerAdvanced', 'VAEDecode', 'CreateVideo', 'SaveVideo'],
   ltx: ['CheckpointLoaderSimple', 'LoadImage', 'CLIPTextEncode',
     'LTXVConditioning', 'LTXVImgToVideo', 'KSampler', 'VAEDecode',
     'CreateVideo', 'SaveVideo'],
@@ -366,6 +385,54 @@ function buildWanWorkflow(job) {
   };
 }
 
+
+/* Wan Animate motion transfer (TikTok dance preset): reference video
+ * supplies pose/motion, locked Mocha still supplies identity. Node names
+ * are ComfyUI core WanAnimate; if a build renames inputs, detect() names
+ * the missing nodes and the job stays queued with the setup guide. */
+function buildWanAnimateWorkflow(job) {
+  const d = normJobDims(job || {});
+  const ref = (job && job.referenceFilename) || 'mocha-still.webp';
+  const refVideo = (job && job.referenceVideoFilename) || 'reference-dance.mp4';
+  const prefix = 'mocha-studio/' + ((job && job.state) || 'dance-mid') +
+    '-' + ((job && job.id) || 'clip');
+  return {
+    1: { class_type: 'UnetLoaderGGUF', inputs: { unet_name: MODELS.wanAnimate } },
+    2: { class_type: 'CLIPLoader', inputs: { clip_name: MODELS.wanClip, type: 'wan', device: 'default' } },
+    3: { class_type: 'VAELoader', inputs: { vae_name: MODELS.wanVae } },
+    4: { class_type: 'LoadImage', inputs: { image: ref } },
+    5: { class_type: 'LoadVideo', inputs: { file: refVideo } },
+    6: { class_type: 'GetVideoComponents', inputs: { video: ['5', 0] } },
+    7: { class_type: 'CLIPTextEncode', inputs: { text: buildPrompt(job || {}), clip: ['2', 0] } },
+    8: { class_type: 'CLIPTextEncode', inputs: { text: buildNegative(job || {}), clip: ['2', 0] } },
+    9: {
+      class_type: 'WanAnimateToVideo',
+      inputs: {
+        positive: ['7', 0], negative: ['8', 0], vae: ['3', 0],
+        reference_image: ['4', 0], pose_video: ['6', 0],
+        width: d.width, height: d.height, length: d.frames, batch_size: 1,
+      },
+    },
+    10: { class_type: 'ModelSamplingSD3', inputs: { model: ['1', 0], shift: 8 } },
+    11: {
+      class_type: 'KSamplerAdvanced',
+      inputs: {
+        model: ['10', 0], positive: ['9', 0], negative: ['9', 1],
+        latent_image: ['9', 2],
+        add_noise: 'enable', noise_seed: d.seed,
+        steps: 20, cfg: 3.5, sampler_name: 'euler', scheduler: 'simple',
+        start_at_step: 0, end_at_step: 20, return_with_leftover_noise: 'disable',
+      },
+    },
+    12: { class_type: 'VAEDecode', inputs: { samples: ['11', 0], vae: ['3', 0] } },
+    13: { class_type: 'CreateVideo', inputs: { images: ['12', 0], fps: d.fps } },
+    14: {
+      class_type: 'SaveVideo',
+      inputs: { video: ['13', 0], filename_prefix: prefix, format: 'mp4', codec: 'h264' },
+    },
+  };
+}
+
 function buildLtxWorkflow(job) {
   const d = normJobDims(job || {});
   const ref = (job && job.referenceFilename) || 'mocha-still.webp';
@@ -465,7 +532,14 @@ function setupGuide() {
     '     studioKeyColor to #000000; green-screen + screen blend is only a',
     '     rough stand-in, real keying needs ffmpeg. */',
     '',
-    '6) EXPECTED RENDER TIMES — RTX 3080 10GB (ESTIMATES, 81 frames)',
+    '6) TIKTOK DANCE TRANSFER (optional, Wan Animate)',
+    '   Supply a reference dance video: single person, full body, plain',
+    '   background, 5-10s, steady camera. Needs WanAnimateToVideo core',
+    '   nodes + models\\unet\\' + MODELS.wanAnimate + ' (city96 GGUF).',
+    '   Result is assignable to dance-slow / dance-mid / dance-fast.',
+    '   Your reference video never leaves this PC.',
+    '',
+    '7) EXPECTED RENDER TIMES — RTX 3080 10GB (ESTIMATES, 81 frames)',
     '   - Wan 2.2 Q4_K_S 640x640: ~6-12 min; 720x1280 hero: ~10-15 min.',
     '   - LTX distilled 640x640: ~1-3 min; draft 512x512/49f: ~1 min.',
     '   That is why the overnight queue exists: queue the batch, sleep,',
@@ -671,6 +745,10 @@ function createAnimationStudio(opts) {
       crypto.randomBytes(3).toString('hex'));
     let referenceImage = inp.referenceImage || inp.referencePath || 'locked';
     if (referenceImage !== 'locked') referenceImage = copyReference(referenceImage, id);
+    const motionTransfer = !!inp.motionTransfer ||
+      inp.presetId === 'tiktok-dance-transfer';
+    let referenceVideo = inp.referenceVideo || inp.referenceVideoPath || null;
+    if (referenceVideo) referenceVideo = copyReference(referenceVideo, id);
     const job = {
       id,
       prompt: String(inp.prompt || ''),
@@ -684,7 +762,7 @@ function createAnimationStudio(opts) {
       frames: inp.frames || preset.frames,
       seed: Number.isFinite(inp.seed) ? Math.floor(Math.abs(inp.seed))
         : Math.floor(Math.random() * 2147483647),
-      referenceImage,
+      referenceImage, motionTransfer, referenceVideo,
       keyBackground: inp.keyBackground != null ? !!inp.keyBackground
         : state !== 'startup',
       keyColor: inp.keyColor || c.studioKeyColor,
@@ -703,19 +781,25 @@ function createAnimationStudio(opts) {
     return clone(job);
   }
 
-  function enqueuePresets(ids) {
-    const wanted = Array.isArray(ids) && ids.length
+  function enqueuePresets(ids, opts) {
+    const o = opts || {};
+    const wanted = (Array.isArray(ids) && ids.length
       ? OVERNIGHT_PRESETS.filter((p) => ids.includes(p.id))
-      : OVERNIGHT_PRESETS;
+      : OVERNIGHT_PRESETS)
+      .filter((p) => !p.requiresReferenceVideo || o.referenceVideo);
     const added = [];
     for (const p of wanted) {
       const dupe = jobs.some((j) => j.presetId === p.id &&
         ['queued', 'rendering', 'interrupted', 'paused'].includes(j.status));
       if (dupe) continue;
       added.push(enqueue({
-        prompt: p.prompt, state: p.state, preset: p.preset,
+        prompt: p.prompt,
+        state: p.motionTransfer && o.state ? o.state : p.state,
+        preset: p.preset,
         backend: p.backend, keyBackground: p.keyBackground,
         presetId: p.id, label: p.label,
+        motionTransfer: !!p.motionTransfer,
+        referenceVideo: o.referenceVideo || null,
       }));
     }
     return added;
@@ -993,9 +1077,21 @@ function createAnimationStudio(opts) {
     const timeoutMs = Math.max(estMs * 3, estMs + 10 * 60 * 1000);
     try {
       const referenceFilename = await uploadReference(job);
-      const workflowJob = Object.assign({}, job, { referenceFilename });
-      const workflow = job.backend === 'ltx'
-        ? buildLtxWorkflow(workflowJob) : buildWanWorkflow(workflowJob);
+      let referenceVideoFilename = null;
+      if (job.motionTransfer) {
+        if (!job.referenceVideo) {
+          throw new Error('TikTok dance transfer needs a reference video ' +
+            '(single person, full body, plain background, 5-10s)');
+        }
+        referenceVideoFilename = await uploadReference(
+          Object.assign({}, job, { referenceImage: job.referenceVideo }));
+      }
+      const workflowJob = Object.assign({}, job,
+        { referenceFilename, referenceVideoFilename });
+      const workflow = job.motionTransfer
+        ? buildWanAnimateWorkflow(workflowJob)
+        : job.backend === 'ltx'
+          ? buildLtxWorkflow(workflowJob) : buildWanWorkflow(workflowJob);
       const submitted = await comfyJson('/prompt', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -1544,6 +1640,7 @@ module.exports = {
   OVERNIGHT_PRESETS,
   PRESETS,
   buildWanWorkflow,
+  buildWanAnimateWorkflow,
   buildLtxWorkflow,
   setupGuide,
   // Extras for parent/tests; the contract above is the stable surface.

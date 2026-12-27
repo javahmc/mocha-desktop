@@ -842,6 +842,7 @@
     },
     setFace: (face) => { S.face = face; return getState(); },
     setEnabled: (on) => (on ? start() : stop()),
+    setParticles: (on) => { S.opts.particles = !!on; return getState(); },
     isSupported: () => {
       try {
         const c = document.createElement('canvas');
