@@ -92,6 +92,11 @@
       <div id="mechanic" hidden><span id="wrench">🔧</span><span id="sparks">✦ ✧ ✦</span></div>
       <video id="video-a" class="clip active" muted loop autoplay playsinline></video>
       <video id="video-b" class="clip" muted loop autoplay playsinline></video>
+      <!-- v5.5.19: dance v3 — purpose-drawn 12-keyframe sprite loop
+           (animated WebP, canonical face, fully solid). A <video> can't
+           play an animated WebP, so image clips get this layer; the
+           renderer activates it for .webp dance states. -->
+      <img id="dance-cycle" alt="" draggable="false" />
       <!-- v5.5.11: purpose-drawn side-profile walk cycle (8 frames, 12fps,
            animated WebP). Shown only while #stage.walking (wander mode);
            replaces the CSS walkbob. Faces right; .flipped mirrors it. -->

@@ -6,10 +6,14 @@ const CLIPS = {
   working: 'working.webm',
   making: 'making.webm',
   milestone: 'milestone.webm',
-  dancing: 'dance.webm', // mid-tier (90-125 BPM) dedicated dance clip
-  'dance-slow': 'dance.webm', // <90 sway/groove: CSS variant until Studio render assigned
-  'dance-mid': 'dance.webm',  // 90-125 bounce: existing clip
-  'dance-fast': 'dance.webm', // >125 hype/jump: CSS variant until Studio render assigned
+  // v5.5.19: dance v3 — full redraw from the canonical reference as a
+  // 12-keyframe animated WebP (12fps sprite loop). The old dance.webm
+  // was washed-out/ghostly at the source and is retired for pet dance
+  // states; WebP because this machine's ffmpeg drops WebM alpha.
+  dancing: 'dance-anim.webp', // mid-tier (90-125 BPM) dedicated dance
+  'dance-slow': 'dance-anim.webp', // <90 sway/groove: CSS variant until Studio render assigned
+  'dance-mid': 'dance-anim.webp',  // 90-125 bounce: v3 sprite loop
+  'dance-fast': 'dance-anim.webp', // >125 hype/jump: CSS variant until Studio render assigned
   waking: 'waking.webm',
   // v5.3 Animation Studio assignable states (defaults until a render is assigned)
   sleepy: 'idle.webm',
@@ -56,6 +60,10 @@ const GREETINGS = {
   evening: 'Evening, Coffee ☕️ Still here, still cute. What\'s next?',
   night: 'It\'s late, Coffee… I\'m sleepy but I\'m not leaving. One more thing, then rest?',
 };
+// v5.5.19: the Voice Lab "Pre-cache voice lines" run must include the
+// startup greetings — voice-local.js folds window.MOCHA_EXTRA_VOICE_LINES
+// into the pre-cache set alongside the MochaVoice banks.
+window.MOCHA_EXTRA_VOICE_LINES = Object.values(GREETINGS);
 
 const $ = (id) => document.getElementById(id);
 const appEl = $('app');
@@ -67,6 +75,7 @@ const sendBtn = $('send');
 const stillEl = $('still');
 const walkEl = $('walk-cycle');
 const skipEl = $('skip-cycle');
+const danceImg = $('dance-cycle');
 const zzzEl = $('zzz');
 const stateDot = $('state-dot');
 const videos = [$('video-a'), $('video-b')];
@@ -242,6 +251,7 @@ function playState(state, { force = false } = {}) {
     // Genuine full-body mode: the full-body still IS standard Mocha for
     // states that only exist as waist-up clips. No composite, no seam.
     videos.forEach((v) => { v.classList.remove('active'); v.pause(); });
+    danceImg.classList.remove('active');
     stillEl.style.opacity = '1';
     updateBubbleAnchor();
     const conf0 = $('dance-confetti');
@@ -261,6 +271,25 @@ function playState(state, { force = false } = {}) {
     ? 'working'
     : state === 'milestone' ? 'milestone' : '';
   stateDot.title = state;
+
+  // v5.5.19: image clips (animated WebP) — the dance v3 sprite loop.
+  // A <video> can't play an animated WebP, so image clips get their own
+  // layer, mirroring the walk/skip treatment. Tempo: the WebP's frame
+  // timing is baked (12fps groove); BPM tiers still switch states and
+  // the music engine's host bounce carries the tempo feel.
+  if (/\.webp$/i.test(String(CLIPS[state] || ''))) {
+    videos.forEach((v) => { v.classList.remove('active'); v.pause(); });
+    const url = assetUrl(CLIPS[state]);
+    if (danceImg.dataset.src !== url) {
+      danceImg.dataset.src = url;
+      danceImg.src = url; // (re)setting src restarts the loop cleanly
+    }
+    danceImg.classList.add('active');
+    stillEl.style.opacity = '0'; // image clip owns the stage now
+    updateBubbleAnchor();
+    return;
+  }
+  danceImg.classList.remove('active');
 
   const next = videos[1 - activeVideo];
   const prev = videos[activeVideo];
@@ -317,6 +346,10 @@ function presentationAspect() {
   if (stage.classList.contains('walking')) {
     const img = !skipEl.hidden ? skipEl : walkEl;
     if (img && img.naturalWidth > 0) return img.naturalWidth / img.naturalHeight;
+  }
+  if (danceImg && danceImg.classList.contains('active')
+      && danceImg.naturalWidth > 0) {
+    return danceImg.naturalWidth / danceImg.naturalHeight;
   }
   const v = videos[activeVideo];
   if (v && v.classList.contains('active') && v.videoWidth > 0) {
@@ -375,7 +408,7 @@ const IDLE_POOL_BUILTINS = {
   ],
   uncommon: [],
   rare: [
-    { id: 'builtin-dance-burst', label: 'Mini dance burst', kind: 'clip', file: 'dance.webm', maxMs: 5000 },
+    { id: 'builtin-dance-burst', label: 'Mini dance burst', kind: 'clip', file: 'dance-anim.webp', maxMs: 5000 },
     { id: 'builtin-eat', label: 'Snack break', kind: 'overlay', overlay: 'eat', maxMs: 5200 },
     { id: 'builtin-parade', label: 'Cat parade peek', kind: 'overlay', overlay: 'parade', maxMs: 6000 },
   ],
@@ -498,6 +531,7 @@ videos.forEach((v) => v.addEventListener('ended', () => {
 /* v5.5.18 bubble anchor: recompute once the presentation's intrinsic
  * size is known (still/outfit art load, clip metadata arrival). */
 if (stillEl) stillEl.addEventListener('load', updateBubbleAnchor);
+if (danceImg) danceImg.addEventListener('load', updateBubbleAnchor);
 videos.forEach((v) => v.addEventListener('loadedmetadata', updateBubbleAnchor));
 function applyIdleAnimConfig(cfg) {
   if (!cfg) return;

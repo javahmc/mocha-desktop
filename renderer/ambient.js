@@ -112,6 +112,15 @@ function sceneMedia(scene) {
     ov.src = sceneSrc('../idle.webm');
     ov.addEventListener('error', () => ov.remove());
     wrap.appendChild(ov);
+    // v5.5.19: dance v3 is an animated WebP — a <video> can't play it,
+    // so the dancer gets a sibling <img> overlay for dance clips; the
+    // video keeps the idle sway. danceRoomOnMusic toggles between them.
+    const ovImg = document.createElement('img');
+    ovImg.className = 'danceroom-overlay-img';
+    ovImg.alt = '';
+    ovImg.hidden = true;
+    ovImg.addEventListener('error', () => ovImg.remove());
+    wrap.appendChild(ovImg);
     const pr = ov.play(); if (pr && pr.catch) pr.catch(() => {});
   }
   if (scene.id === 'cheeks') {
@@ -467,12 +476,15 @@ function hintText() {
 // pick (V key) pins one clip. Studio-rendered dance clips slot in by
 // assigning dance-slow/mid/fast states (files land in assets/).
 const DANCE_TIERS = {
-  slow: ['../dance.webm'],
-  mid: ['../dance.webm'],
-  fast: ['../dance.webm'],
+  slow: ['../dance-anim.webp'],
+  mid: ['../dance-anim.webp'],
+  fast: ['../dance-anim.webp'],
 };
 let danceRoomTier = ''; let danceRoomLastClip = '';
 function danceRoomPickClip(bpm) {
+  // v5.5.19: a V-pin saved against the retired dance.webm follows the
+  // dance to its v3 WebP replacement.
+  if (prefs.danceRoomClip === '../dance.webm') prefs.danceRoomClip = '../dance-anim.webp';
   const tier = bpm < 90 ? 'slow' : (bpm <= 125 ? 'mid' : 'fast');
   if (prefs.danceRoomClip !== 'auto') return { tier, clip: prefs.danceRoomClip };
   const pool = DANCE_TIERS[tier] || DANCE_TIERS.mid;
@@ -485,6 +497,7 @@ function danceRoomPickClip(bpm) {
 function danceRoomOnMusic(e) {
   const ov = document.querySelector('.layer.visible .danceroom-overlay');
   if (!ov) return;
+  const ovImg = document.querySelector('.layer.visible .danceroom-overlay-img');
   // v5.5.11: the pet's music engine state is authoritative — main relays
   // {dancing, bpm} from mocha:music-state-report (and once on ambient
   // load). The room dances exactly when the pet dances; idle sway only
@@ -497,6 +510,8 @@ function danceRoomOnMusic(e) {
     playing = !!(e && typeof e.energy === 'number' && e.energy > 0.05);
   }
   if (!playing) {
+    if (ovImg) ovImg.hidden = true;
+    ov.hidden = false;
     if (!ov.src.includes('idle.webm')) { ov.src = sceneSrc('../idle.webm'); const pr = ov.play(); if (pr && pr.catch) pr.catch(() => {}); }
     danceRoomTier = '';
     return;
@@ -504,6 +519,23 @@ function danceRoomOnMusic(e) {
   const bpm = e.bpm || 120;
   const { tier, clip } = danceRoomPickClip(bpm);
   const want = sceneSrc(clip);
+  // v5.5.19: .webp dance clips play on the <img> overlay (frame timing
+  // is baked at 12fps; no playbackRate for images — the room's glow and
+  // the pet's BPM bounce carry the tempo). Video clips keep the old
+  // path (Studio assignments can still land here as files).
+  if (/\.webp$/i.test(clip)) {
+    if (!ovImg) return;
+    if (tier !== danceRoomTier || danceRoomLastClip !== clip) {
+      danceRoomTier = tier; danceRoomLastClip = clip;
+      ovImg.src = want; // reassigning restarts the sprite loop
+    }
+    ov.pause();
+    ov.hidden = true;
+    ovImg.hidden = false;
+    return;
+  }
+  if (ovImg) ovImg.hidden = true;
+  ov.hidden = false;
   if (tier !== danceRoomTier || !ov.src.includes(clip.split('/').pop())) {
     danceRoomTier = tier; danceRoomLastClip = clip;
     ov.src = want;
@@ -552,7 +584,7 @@ document.addEventListener('keydown', (e) => {
       break;
     case 't': case 'T': cycleSleepTimer(); break;
     case 'v': case 'V': {
-      const opts = ['auto', '../dance.webm'];
+      const opts = ['auto', '../dance-anim.webp'];
       const i = opts.indexOf(prefs.danceRoomClip);
       prefs.danceRoomClip = opts[(i + 1) % opts.length]; savePrefs();
       flashHint(prefs.danceRoomClip === 'auto'

@@ -187,6 +187,11 @@ function createVoiceLab(opts) {
   let workerStarting = null;  // promise
   let setupInFlight = null;
   let pregenerateInFlight = null;
+  // v5.5.19: launch warm-up + pre-cache progress, both surfaced via
+  // status() so the diagnostic bundle carries them.
+  let warmUpState = { state: 'idle', startedAt: 0, readyAt: 0, error: '' };
+  let pregenerateProgress = { active: false, pct: 0, label: '',
+    done: 0, failed: 0, total: 0, finishedAt: 0 };
   const inflight = new Map(); // cacheKey -> Promise<result>
 
   function cfg(key, fallback) {
@@ -480,6 +485,8 @@ function createVoiceLab(opts) {
       xttsDir,
       workerReady: !!(worker && worker.ready),
       workerDevice: worker && worker.ready ? worker.device : null,
+      warmUp: { ...warmUpState },
+      pregenerateProgress: { ...pregenerateProgress },
       setupRunning: !!setupInFlight,
       pregenerating: !!pregenerateInFlight,
       activeProfileId: active ? active.id : '',
@@ -730,6 +737,49 @@ function createVoiceLab(opts) {
     return workerStarting;
   }
 
+  /* v5.5.19: launch warm-up. The worker used to load lazily on the
+   * first line, so the startup greeting ALWAYS fell to Piper — the
+   * model takes far longer than the renderer's ~1.5s XTTS grace.
+   * Main calls this shortly after startup; it spawns the worker and
+   * loads the model in the background (never blocks the pet). Piper
+   * covers until warm; once warm, greetings and early lines hit the
+   * cache/warm worker. Every transition is logged to the Voice Lab
+   * log and exposed in status() for the diagnostic bundle. */
+  function warmUp(reason) {
+    if (warmUpState.state === 'warming' || warmUpState.state === 'ready') {
+      return Promise.resolve({ ok: true, already: warmUpState.state });
+    }
+    const skip = (why) => {
+      warmUpState = { state: 'skipped', startedAt: Date.now(), readyAt: 0, error: why };
+      labLog('warmup: skipped — ' + why);
+      return Promise.resolve({ ok: false, skipped: true, error: why });
+    };
+    if (platform !== 'win32') return skip('not Windows');
+    if (cfg('voiceLabEnabled', true) === false) return skip('Voice Lab disabled');
+    if (cfg('voiceEnabled', true) === false) return skip('voice disabled');
+    const profile = activeProfile();
+    if (!profile || !profile.consent || profile.consent.confirmed !== true) {
+      return skip('no consented active profile');
+    }
+    warmUpState = { state: 'warming', startedAt: Date.now(), readyAt: 0, error: '' };
+    labLog('warmup: starting worker in background (' + (reason || 'startup')
+      + ', profile ' + profile.id + ')');
+    reportProgress({ phase: 'model', label: 'Warming up cloned voice…' });
+    return startWorker().then((w) => {
+      warmUpState = { state: 'ready', startedAt: warmUpState.startedAt,
+        readyAt: Date.now(), error: '' };
+      labLog('warmup: ready on ' + (w.device || 'cpu') + ' in '
+        + (warmUpState.readyAt - warmUpState.startedAt) + 'ms');
+      return { ok: true, device: w.device };
+    }).catch((err) => {
+      const msg = String(err && err.message || err);
+      warmUpState = { state: 'failed', startedAt: warmUpState.startedAt,
+        readyAt: 0, error: msg };
+      labLog('warmup: FAILED — ' + msg);
+      return { ok: false, error: msg };
+    });
+  }
+
   async function workerGenerate(profile, text, outPath) {
     const w = await startWorker();
     const id = ++w.seq;
@@ -824,6 +874,10 @@ function createVoiceLab(opts) {
     if (pregenerateInFlight) return pregenerateInFlight;
     const clean = [...new Set((Array.isArray(lines) ? lines : [])
       .map(speakable).filter(Boolean))].slice(0, 200);
+    pregenerateProgress = { active: true, pct: 0,
+      label: 'Pre-caching voice lines…', done: 0, failed: 0,
+      total: clean.length, finishedAt: 0 };
+    labLog('pregenerate: start — ' + clean.length + ' lines');
     pregenerateInFlight = (async () => {
       let done = 0;
       let failed = 0;
@@ -831,12 +885,20 @@ function createVoiceLab(opts) {
         const res = await synthesize(line,
           { profileId, waitMs: 5 * 60 * 1000 });
         if (res.ok) done++; else failed++;
-        reportProgress({ phase: 'pregenerate',
+        pregenerateProgress = { active: true,
           pct: Math.round(((done + failed) / Math.max(1, clean.length)) * 100),
-          label: `Pre-generating voice lines… ${done + failed}/${clean.length}` });
+          label: `Pre-caching voice lines… ${done + failed}/${clean.length}`,
+          done, failed, total: clean.length, finishedAt: 0 };
+        reportProgress({ phase: 'pregenerate',
+          pct: pregenerateProgress.pct,
+          label: pregenerateProgress.label });
       }
+      pregenerateProgress = { active: false, pct: 100,
+        label: `Voice lines ready — ${done} cached${failed ? `, ${failed} failed` : ''}`,
+        done, failed, total: clean.length, finishedAt: Date.now() };
+      labLog('pregenerate: done — ' + done + ' cached, ' + failed + ' failed');
       reportProgress({ phase: 'done', pct: 100,
-        label: `Voice lines ready — ${done} cached${failed ? `, ${failed} failed` : ''}` });
+        label: pregenerateProgress.label });
       return { ok: failed === 0, done, failed, total: clean.length };
     })().finally(() => { pregenerateInFlight = null; });
     return pregenerateInFlight;
@@ -888,6 +950,23 @@ function createVoiceLab(opts) {
       }));
     ipcMain.handle('mocha:voice-lab-pregenerate', (_e, payload) =>
       pregenerate(payload && payload.lines, payload && payload.profileId));
+    // v5.5.19: "Pre-cache voice lines" (Voice Lab button). The full
+    // line banks live in the pet renderer (renderer/voice.js), so this
+    // fires the same relay used on profile activation — the pet
+    // renderer answers with every bank (greetings included) and the
+    // pregenerate above does the caching. Progress is tracked in
+    // status().pregenerateProgress, which the Voice Lab polls.
+    ipcMain.handle('mocha:voice-lab-pregenerate-all', async () => {
+      const st = status();
+      if (!st.ready) {
+        return { ok: false,
+          error: 'Needs XTTS set up and a consented profile active first' };
+      }
+      if (pregenerateInFlight) return { ok: true, alreadyRunning: true };
+      labLog('pregenerate: full pre-cache requested from Voice Lab');
+      send('mocha:voice-lab-pregenerate', {});
+      return { ok: true, started: true };
+    });
     ipcMain.handle('mocha:voice-lab-open', () => {
       // Coffee's spec, literally: "just make it check the folder first
       // before installing." Opening the Voice Lab ALWAYS re-tests the
@@ -920,7 +999,7 @@ function createVoiceLab(opts) {
     probeXtts();
   }
 
-  return { status, setup, synthesize, pregenerate, createProfile,
+  return { status, setup, synthesize, pregenerate, warmUp, createProfile,
     setActiveProfile, deleteProfile, listProfiles, activeProfile,
     xttsInstalled, probeXtts, effectiveInstalled, adoptLegacyProfiles,
     setupLogTail, registerIpc, dispose,

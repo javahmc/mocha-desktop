@@ -160,6 +160,13 @@ body.sleep-sequence-on .layer { filter: brightness(.55) saturate(.85); transitio
   transform:translateX(-50%); pointer-events:none;
   filter: drop-shadow(0 0 36px rgba(244,114,182,.40))
           drop-shadow(0 10px 24px rgba(0,0,0,.45)); }
+/* v5.5.19: dance v3 WebP overlay — same box/glow as the video dancer. */
+.layer img.danceroom-overlay-img { position:absolute; left:50%; right:auto; top:auto; bottom:3%;
+  height:74%; width:auto; max-width:46%;
+  object-fit:contain; animation:none;
+  transform:translateX(-50%); pointer-events:none;
+  filter: drop-shadow(0 0 36px rgba(244,114,182,.40))
+          drop-shadow(0 10px 24px rgba(0,0,0,.45)); }
 /* A soft rug of light under her feet so Dance Room reads as its own
  * scene, not the bedroom scene on repeat. */
 .danceroom-glow { position:absolute; left:50%; bottom:0; z-index:1;

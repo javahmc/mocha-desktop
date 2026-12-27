@@ -29,6 +29,20 @@
         <button id="setup-xtts" type="button">Set up XTTS (~5GB once)</button>
         <button id="probe-xtts" type="button">Re-run engine probe</button>
       </div>
+      <div class="row">
+        <button id="precache-lines" type="button">Pre-cache voice lines</button>
+        <span id="precache-status" class="fine"></span>
+      </div>
+      <div id="precache-progress" class="progress" hidden>
+        <div id="precache-bar"></div>
+      </div>
+      <p class="fine">
+        Pre-cache runs every standard line (greetings, quips, sleepy
+        lines, music lines, welcome-back…) through the cloned voice
+        once, so everyday lines — startup greeting included — play
+        instantly. Piper only covers brand-new lines while they
+        generate.
+      </p>
       <div id="setup-progress" class="progress" hidden>
         <div id="setup-bar"></div>
       </div>

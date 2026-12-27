@@ -342,6 +342,34 @@
     $('setup-xtts').disabled = !!st.setupRunning;
     $('setup-xtts').textContent = st.xttsInstalled
       ? 'Re-run XTTS setup' : 'Set up XTTS (~5GB once)';
+    // v5.5.19: pre-cache button + progress (polled from status()).
+    const preBtn = $('precache-lines');
+    if (preBtn) {
+      const pp = st.pregenerateProgress || {};
+      preBtn.disabled = !st.ready || !!st.pregenerating;
+      $('precache-progress').hidden = !st.pregenerating;
+      if (st.pregenerating) {
+        $('precache-bar').style.width = (pp.pct || 0) + '%';
+        $('precache-status').textContent = pp.label || 'Pre-caching…';
+        setTimeout(refresh, 1500); // poll faster while it runs
+      } else if (pp.label) {
+        $('precache-status').textContent = pp.label;
+      } else {
+        $('precache-status').textContent = st.ready
+          ? '' : 'Needs XTTS ready + an active profile.';
+      }
+    }
+    // v5.5.19: warm-up state, one quiet line under the engine status.
+    const wu = st.warmUp;
+    if (wu && wu.state && wu.state !== 'idle') {
+      engine.innerHTML += '<br><span class="fine">Voice warm-up: '
+        + escapeHtml(wu.state)
+        + (wu.state === 'ready' && wu.readyAt && wu.startedAt
+          ? ' (' + Math.round((wu.readyAt - wu.startedAt) / 100) / 10 + 's)'
+          : '')
+        + (wu.error ? ' — ' + escapeHtml(wu.error) : '')
+        + '</span>';
+    }
 
     const wrap = $('profiles');
     if (!st.profiles || !st.profiles.length) {
@@ -435,6 +463,28 @@
     try { renderStatus(await window.mocha.voiceLabProbe()); }
     catch (_) { refresh(); }
     $('probe-xtts').disabled = false;
+  });
+
+  $('precache-lines').addEventListener('click', async () => {
+    const btn = $('precache-lines');
+    btn.disabled = true;
+    $('precache-status').textContent = 'Starting pre-cache…';
+    try {
+      const res = await window.mocha.voiceLabPregenerateAll();
+      if (!res || !res.ok) {
+        $('precache-status').textContent =
+          (res && res.error) || 'Pre-cache could not start.';
+        btn.disabled = false;
+        return;
+      }
+      $('precache-status').textContent = res.alreadyRunning
+        ? 'Pre-cache already running…' : 'Pre-caching voice lines…';
+    } catch (_) {
+      $('precache-status').textContent = 'Pre-cache could not start.';
+      btn.disabled = false;
+      return;
+    }
+    refresh();
   });
 
   $('setup-xtts').addEventListener('click', async () => {

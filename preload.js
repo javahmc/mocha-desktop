@@ -35,6 +35,7 @@ contextBridge.exposeInMainWorld('mocha', {
   voiceLabDeleteProfile: (payload) => ipcRenderer.invoke('mocha:voice-lab-delete-profile', payload),
   voiceLabSpeak: (payload) => ipcRenderer.invoke('mocha:voice-lab-speak', payload),
   voiceLabPregenerate: (payload) => ipcRenderer.invoke('mocha:voice-lab-pregenerate', payload),
+  voiceLabPregenerateAll: () => ipcRenderer.invoke('mocha:voice-lab-pregenerate-all'),
   voiceLabOpen: () => ipcRenderer.invoke('mocha:voice-lab-open'),
   brainStatus: () => ipcRenderer.invoke('mocha:brain-status'),
   brainChat: (payload) => ipcRenderer.invoke('mocha:brain-chat', payload),

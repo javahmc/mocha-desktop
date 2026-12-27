@@ -490,7 +490,8 @@ function assetExists(file) {
 /* Wardrobe (v5.5.10): per-outfit still art ships in assets/outfits/<id>.webp
  * (matted from the Wardrobe space art). Signature's still is the genuine
  * full-body mocha-still.webp. An outfit only counts as wearable with a
- * DANCE clip: built-in dance.webm for Signature, an outfit dance render
+ * DANCE clip: built-in dance-anim.webp for Signature (v5.5.19: the v3
+ * sprite redraw replaced the retired dance.webm), an outfit dance render
  * (assets/outfits/<id>-dance.webm) or a Studio assignment dance@<id>. */
 function outfitStillDataUrl(id) {
   const oid = wardrobeCatalog.normalizeOutfitId(id);
@@ -501,7 +502,7 @@ function outfitStillDataUrl(id) {
 }
 function outfitHasDance(id) {
   const oid = wardrobeCatalog.normalizeOutfitId(id);
-  if (oid === wardrobeCatalog.DEFAULT_OUTFIT_ID) return true; // built-in dance.webm
+  if (oid === wardrobeCatalog.DEFAULT_OUTFIT_ID) return true; // built-in dance-anim.webp
   if (assetExists(path.join('outfits', oid + '-dance.webm'))) return true;
   try {
     const a = animationStudio.assignments();
@@ -4141,6 +4142,14 @@ if (!gotLock) {
         }
       }).catch(() => {});
     }
+    // v5.5.19: XTTS warm-up — spawn the worker and load the model in
+    // the background shortly after startup (never blocks the pet) so
+    // the greeting and early lines can use the cloned voice once warm.
+    // Piper covers until then, exactly as before. State is logged and
+    // rides the diagnostic bundle via voiceLab.status().warmUp.
+    setTimeout(() => {
+      try { if (voiceLab) voiceLab.warmUp('startup'); } catch (_) {}
+    }, 2500);
     workerw.ensureDetachOnQuit(app);
     installMusicCapture();
     loadState();
@@ -4152,9 +4161,10 @@ if (!gotLock) {
       const curVersion = app.getVersion();
       if (state.lastVersion && state.lastVersion !== curVersion) {
         setTimeout(() => send('mocha:quip',
-          'Updated to v' + curVersion + ' ✦ new full-body still: hands on hips, '
-          + 'arms you can actually see — and my bubbles finally sit by my head, '
-          + 'not up at the ceiling. Same Mocha, better posture.'), 3500);
+          'Updated to v' + curVersion + ' ✦ brand-new dance, drawn from my '
+          + 'reference — solid arms, my actual face, no more ghost. Plus my '
+          + 'cloned voice warms up at launch now, and she is no longer '
+          + 'shouting. You are welcome.'), 3500);
       }
       state.lastVersion = curVersion; saveState();
     } catch (_) {}

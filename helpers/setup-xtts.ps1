@@ -157,10 +157,21 @@ try {
     & $pythonExe -m pip install 'TTS==0.22.0' --no-build-isolation --quiet
     if ($LASTEXITCODE -ne 0) { throw "Coqui TTS install failed (exit $LASTEXITCODE). Source build also needs MSVC Build Tools." }
   }
+  # v5.5.19: pin transformers to the generation TTS 0.22 was built for.
+  # TTS declares transformers>=4.33 unpinned, so a fresh install pulls
+  # transformers 5.x, which removed BeamSearchScorer — the XTTS model
+  # then dies at load with an ImportError (live incident, 2026-12-27:
+  # engine "installed" but every load crashed until 4.40.2 was pinned).
+  Report 82 'Pinning transformers 4.40.2 (TTS 0.22 compatibility)…'
+  & $pythonExe -m pip install 'transformers==4.40.2' --quiet
+  if ($LASTEXITCODE -ne 0) { throw "transformers pin failed (exit $LASTEXITCODE)" }
 
   # ---- 5. Verify --------------------------------------------------------
   Report 92 'Verifying install…'
-  $check = & $pythonExe -c "import torch; from TTS.api import TTS; print('cuda' if torch.cuda.is_available() else 'cpu')"
+  # Import BeamSearchScorer explicitly: it is the exact symbol whose
+  # removal in transformers 5.x broke the engine — a bare TTS import
+  # does NOT exercise it, so the old check passed a broken install.
+  $check = & $pythonExe -c "import torch; from transformers import BeamSearchScorer; from TTS.api import TTS; print('cuda' if torch.cuda.is_available() else 'cpu')"
   if ($LASTEXITCODE -ne 0) { throw 'Verification import failed' }
   $device = ($check | Select-Object -Last 1).Trim()
 
@@ -169,6 +180,7 @@ try {
     python      = '3.11.9-nuget-full'
     torch       = '2.3.1+cu121'
     tts         = '0.22.0'
+    transformers = '4.40.2'
     model       = 'tts_models/multilingual/multi-dataset/xtts_v2'
     device      = $device
     license     = 'XTTS-v2 weights: Coqui Public Model License (CPML), non-commercial'

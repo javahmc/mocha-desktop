@@ -53,6 +53,53 @@ def split_sentences(text, limit=240):
     return chunks or [text.strip()]
 
 
+def normalize_wav(path):
+    """Loudness-normalize a generated line in place (v5.5.19).
+
+    XTTS output runs hot — Coffee: "loud as hell". Target RMS -20 dBFS
+    with a ~-1.5 dBFS peak ceiling, applied to every generated line
+    before the result is reported (so cached lines are normalized too).
+    16-bit PCM only; anything else is left untouched. Never raises."""
+    try:
+        import array
+        import math
+        with wave.open(path, "rb") as w:
+            params = w.getparams()
+            if params.sampwidth != 2 or params.nframes == 0:
+                return
+            raw = w.readframes(params.nframes)
+        samples = array.array("h")
+        samples.frombytes(raw)
+        if sys.byteorder == "big":
+            samples.byteswap()
+        if not samples:
+            return
+        peak = 0
+        sumsq = 0.0
+        for s in samples:
+            a = -s if s < 0 else s
+            if a > peak:
+                peak = a
+            sumsq += float(s) * float(s)
+        if peak == 0:
+            return
+        rms = math.sqrt(sumsq / len(samples))
+        gain = (32767.0 * 0.10) / rms if rms > 0 else 1.0   # -20 dBFS RMS
+        gain = min(gain, (32767.0 * 0.84) / peak)           # peak ceiling
+        if abs(gain - 1.0) < 0.02:
+            return
+        for i in range(len(samples)):
+            v = int(samples[i] * gain)
+            samples[i] = -32768 if v < -32768 else (32767 if v > 32767 else v)
+        if sys.byteorder == "big":
+            samples.byteswap()
+        with wave.open(path, "wb") as w:
+            w.setparams(params)
+            w.writeframes(samples.tobytes())
+    except Exception:
+        pass  # normalization must never fail a generated line
+
+
 def concat_wavs(paths, out_path):
     """Concatenate same-format WAVs (XTTS output is uniform 24kHz mono)."""
     frames = []
@@ -123,6 +170,7 @@ def main():
                         os.unlink(tmp)
                     except OSError:
                         pass
+            normalize_wav(out_path)
             emit({"type": "result", "id": rid, "ok": True})
         except Exception as exc:
             emit({"type": "result", "id": rid, "ok": False,

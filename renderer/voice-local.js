@@ -47,6 +47,8 @@
     lastInteractionAt: 0,
     piperReady: false,
     voiceLabReady: false,  // v5.1 XTTS cloned voice (preferred when ready)
+    xttsWarmWait: true,    // v5.5.19: first line of the session gives the
+                           // launch warm-up a few seconds before Piper covers
     sttReady: false,
     wakeReady: false,
     engine: 'speechSynthesis-fallback',
@@ -229,8 +231,14 @@
     // ~1.5s before Piper covers this line while XTTS caches it for next time.
     if (state.bridge && state.bridge.voiceLabSpeak && state.voiceLabReady) {
       try {
+        // v5.5.19: the first line after launch waits up to ~6s — the
+        // background warm-up is usually mid-load, and the greeting in
+        // her real voice is worth a few seconds. Later lines keep the
+        // snappy 1.5s grace; Piper still covers anything slower.
+        const waitMs = state.xttsWarmWait ? 6000 : 1500;
+        state.xttsWarmWait = false;
         const res = await state.bridge.voiceLabSpeak(
-          { text: item.text, waitMs: 1500 });
+          { text: item.text, waitMs });
         if (state.speaking !== item) return; // interrupted while generating
         if (res && res.ok && res.fileUrl) {
           const audio = new Audio(res.fileUrl);
@@ -673,7 +681,12 @@
       state.bridge.on('mocha:voice-lab-pregenerate', () => {
         const banks = window.MochaVoice && window.MochaVoice.lines;
         if (!banks || !state.bridge.voiceLabPregenerate) return;
-        const lines = Object.values(banks).flat();
+        // v5.5.19: ALL standard lines — every MochaVoice bank plus the
+        // startup greetings (renderer.js exposes them on window), so a
+        // full pre-cache retires Piper for everyday lines.
+        const lines = Object.values(banks).flat()
+          .concat(Array.isArray(window.MOCHA_EXTRA_VOICE_LINES)
+            ? window.MOCHA_EXTRA_VOICE_LINES : []);
         state.bridge.voiceLabPregenerate({ lines })
           .then(() => refreshStatus()).catch(() => {});
       });

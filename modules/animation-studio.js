@@ -81,7 +81,7 @@ const IDLE_POOL_BUILTINS = {
   ],
   uncommon: [],
   rare: [
-    { id: 'builtin-dance-burst', label: 'Mini dance burst (dance clip)', kind: 'clip', file: 'dance.webm' },
+    { id: 'builtin-dance-burst', label: 'Mini dance burst (dance clip)', kind: 'clip', file: 'dance-anim.webp' },
     { id: 'builtin-eat', label: 'Snack break (eating overlay)', kind: 'overlay', file: '' },
   ],
 };
