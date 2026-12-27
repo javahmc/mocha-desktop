@@ -103,6 +103,8 @@ function setMessage(text, { thinking = false } = {}) {
   messageEl.textContent = text;
   messageEl.classList.toggle('thinking', thinking);
   messageEl.scrollTop = 0;
+  // Idea batch R: emotion expressions classify displayed reply text.
+  if (window.MochaIdeasR) window.MochaIdeasR.onText(text);
 }
 
 function setStatus(text) {
@@ -119,6 +121,8 @@ const speechQueue = [];
 let speechTimer = null;
 let speechCurrent = null;
 function showSpeech(text, opts = {}) {
+  // Idea batch R: emotion expressions classify quip/speech text too.
+  if (text && window.MochaIdeasR) window.MochaIdeasR.onText(text);
   if (!text || speechDnd) return;
   if (speechQueue.length >= 2) speechQueue.shift();
   speechQueue.push({ text: String(text), reply: !!opts.reply });
@@ -551,6 +555,8 @@ function makeDraggable(el, { onClick } = {}) {
 
 makeDraggable($('stage'), {
   onClick: () => {
+    // Idea batch R: a head-pat click already fired its own quip/effects.
+    if (window.MochaIdeasR && window.MochaIdeasR.consumePat()) return;
     showSpeech(QUIPS[quipIndex % QUIPS.length]);
     quipIndex += 1;
     if (pendingCount === 0 && Date.now() > manualUntil) burst('milestone', 2400);
@@ -582,6 +588,7 @@ document.addEventListener('contextmenu', (e) => {
   }
   initMusic(init.music || {});
   initGremlinModule(init.gremlin || {});
+  initGooseModule(init.goose || {});
   if (window.mochaVoiceLocal) {
     mochaVoiceLocal.init({
       bridge: window.mocha,
@@ -794,12 +801,30 @@ if (dlCancelBtn) {
     dlCancelBtn.hidden = !active;
   });
 }
+/* ---------- idea batch R bridge (renderer/ideas-r.js) ---------- */
+/* Read-only access to the speech/busy state batch R needs; defined here
+ * because showSpeech/speechDnd/pendingCount/dragPhys are renderer-local.
+ * Closures run lazily at call time, after the whole script has loaded. */
+window.MochaIdeasBridge = {
+  showSpeech: (text) => showSpeech(text),
+  isDnd: () => speechDnd,
+  isBusy: () => pendingCount > 0 || dragPhys.active
+    || document.activeElement === promptEl || !!promptEl.value.trim(),
+};
+
 /* ---------- behavior engine hooks ---------- */
 const stageEl = $('stage');
 window.mocha.on('mocha:quip', (text) => {
   // Ephemeral speech bubble: never steals the prompt bubble or typing.
   showSpeech(text);
   if (window.MochaVoice) speakMocha('idle', text);
+});
+/* v5.6 watch-together (YouTube): main sends {text, title, ts} — couch
+ * commentary in the same ephemeral speech bubble, no voice line (she is
+ * commenting, not announcing). */
+window.mocha.on('mocha:watch', (payload) => {
+  const text = payload && typeof payload.text === 'string' ? payload.text : '';
+  if (text) showSpeech(text);
 });
 window.mocha.on('mocha:behavior', ({ flip, walking }) => {
   if (typeof flip === 'boolean') stageEl.classList.toggle('flipped', flip);
@@ -1104,6 +1129,39 @@ function initGremlinModule(gremlin) {
   });
   window.addEventListener('mocha:celebrate', () => {
     if (window.MochaVoice) speakMocha('catParade');
+  });
+}
+
+/* ---------- GOOSE MODE (idea 3, LAST): opt-in chaos, OFF by default ----------
+ * init.goose.enabled only arrives true when Coffee persisted the tray
+ * opt-in. All beats are visual overlays inside this window (goose.js);
+ * the fake cursor is a DOM prop — the real cursor is never touched.
+ * Gates: DND (speechDnd), perf/gaming (main adds .perf-mode to <body>
+ * for perf mode AND DND stillness, incl. fullscreen games), typing /
+ * pending prompts, and boss-hidden (hidden window => document.hidden,
+ * checked inside goose.js; isBossHidden mirrors it here). */
+function initGooseModule(goose) {
+  if (!window.MochaGoose) return;
+  window.MochaGoose.init({
+    petEl: stageEl,
+    say: (text) => showSpeech(text),
+    isBusy: () => document.activeElement === promptEl
+      || !!promptEl.value.trim() || pendingCount > 0 || dragPhys.active,
+    isDnd: () => speechDnd,
+    isPerf: () => document.body.classList.contains('perf-mode'),
+    isGaming: () => document.body.classList.contains('perf-mode'),
+    isBossHidden: () => document.hidden,
+    // Esc inside goose.js requests this: persist OFF through the same
+    // privacy-set path the tray toggle uses, so both stay in sync.
+    onDisableRequest: () => {
+      if (window.mocha.privacySet) window.mocha.privacySet('gooseModeEnabled', false);
+    },
+    enabled: goose.enabled === true, // strict: default FALSE
+    minMs: goose.minMs,
+    maxMs: goose.maxMs,
+  });
+  window.mocha.on('mocha:goose-config', (cfg) => {
+    if (window.MochaGoose && cfg) window.MochaGoose.setEnabled(cfg.enabled === true);
   });
 }
 

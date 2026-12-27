@@ -25,6 +25,7 @@ contextBridge.exposeInMainWorld('mocha', {
   voiceLocalTranscribe: (payload) => ipcRenderer.invoke('mocha:voice-local-transcribe', payload),
   voiceLocalWake: (payload) => ipcRenderer.send('mocha:voice-local-wake', payload),
   voiceLocalState: (payload) => ipcRenderer.send('mocha:voice-local-state', payload),
+  voiceEnergy: (payload) => ipcRenderer.send('mocha:voice-energy', payload),
   // v5.1 Voice Lab (XTTS cloned voice, consented profiles)
   voiceLabStatus: () => ipcRenderer.invoke('mocha:voice-lab-status'),
   voiceLabSetup: (opts) => ipcRenderer.invoke('mocha:voice-lab-setup', opts),
@@ -72,6 +73,11 @@ contextBridge.exposeInMainWorld('mocha', {
   studioPickReference: () => ipcRenderer.invoke('mocha:studio-pick-reference'),
   studioOpen: () => ipcRenderer.invoke('mocha:studio-open'),
   studioOpenFolder: () => ipcRenderer.invoke('mocha:studio-open-folder'),
+  // v5.6 ideas-W: wardrobe + dream journal (watch-together is main->pet only)
+  wardrobeState: () => ipcRenderer.invoke('mocha:wardrobe-state'),
+  wardrobeWear: (id) => ipcRenderer.invoke('mocha:wardrobe-wear', { id }),
+  wardrobeOpen: () => ipcRenderer.invoke('mocha:wardrobe-open'),
+  dreamsList: () => ipcRenderer.invoke('mocha:dreams-list'),
   // v5.3 hero startup overlay
   heroDone: () => ipcRenderer.send('mocha:hero-done'),
   // v5.4 Privacy Dashboard
@@ -119,6 +125,7 @@ contextBridge.exposeInMainWorld('mocha', {
       'mocha:image-gen', 'mocha:game-commentary',
       'mocha:wallpaper-music', 'mocha:wallpaper-cursor', 'mocha:face-toggle',
       'mocha:studio-progress', 'mocha:studio-assignments', 'mocha:hero', 'mocha:perf-mode',
+      'mocha:watch', 'mocha:thought', 'mocha:mail', 'mocha:voice-interrupt',
     ];
     if (!allowed.includes(channel)) return;
     ipcRenderer.on(channel, (_e, payload) => handler(payload));

@@ -1,0 +1,167 @@
+/* Mocha Desktop — idea batch R (renderer-only features).
+ * Loaded after styles.css/music.css/gremlin.css/weather-window.css.
+ * Features: typing bongo, head-pat zones, top-bar fade, emotion
+ * expressions, lip-sync mouth, random eating overlay. */
+
+/* ---------- 8b. Top bar fade ---------- */
+/* Fade only the header's text/decoration children so the screen-aware
+ * eye toggle (a child of the header, absolutely positioned) stays fully
+ * visible and clickable at all times. */
+#bubble-header .sparkle,
+#bubble-header #bubble-title,
+#bubble-header #state-dot,
+#bubble-header #activity-label,
+#bubble-header #unread-badge {
+  opacity: .32;
+  transition: opacity .25s ease;
+}
+#bubble:hover #bubble-header .sparkle,
+#bubble:hover #bubble-header #bubble-title,
+#bubble:hover #bubble-header #state-dot,
+#bubble:hover #bubble-header #activity-label,
+#bubble:hover #bubble-header #unread-badge,
+#bubble:focus-within #bubble-header .sparkle,
+#bubble:focus-within #bubble-header #bubble-title,
+#bubble:focus-within #bubble-header #state-dot,
+#bubble:focus-within #bubble-header #activity-label,
+#bubble:focus-within #bubble-header #unread-badge {
+  opacity: 1;
+}
+
+/* Keep the ephemeral speech bubble clickable above the pat zones. */
+#speech { z-index: 9; }
+
+/* ---------- 1. Typing bongo ---------- */
+#bongo {
+  position: absolute; z-index: 3; left: 50%; bottom: 15%;
+  transform: translateX(-50%);
+  display: flex; gap: 10px; align-items: flex-end;
+  pointer-events: none; opacity: 0; transition: opacity .18s ease;
+}
+#stage.bongo-on #bongo { opacity: 1; }
+.bongo-pad {
+  width: 44px; height: 30px; border-radius: 50%;
+  background: radial-gradient(ellipse at 50% 35%, #fff7fb, #f9a8d4 70%, #ec4899);
+  box-shadow: 0 3px 8px rgba(190,24,93,.35), inset 0 -4px 6px rgba(190,24,93,.25);
+  display: flex; align-items: flex-start; justify-content: center;
+}
+.bongo-paw { font-size: 19px; line-height: 1; transform: translateY(-13px); transition: transform .07s ease; }
+#stage.bongo-l .bongo-paw-l { transform: translateY(-3px) rotate(-14deg); }
+#stage.bongo-r .bongo-paw-r { transform: translateY(-3px) rotate(14deg); }
+#stage.bongo-l .bongo-pad-l,
+#stage.bongo-r .bongo-pad-r { transform: scale(.92); }
+#stage.bongo-l #still, #stage.bongo-l .clip.active,
+#stage.bongo-r #still, #stage.bongo-r .clip.active {
+  animation: bongo-bob .13s ease;
+}
+@keyframes bongo-bob {
+  0% { translate: 0 0; } 45% { translate: 0 -4px; } 100% { translate: 0 0; }
+}
+
+/* ---------- 2. Head-pat zones + hearts + squish ---------- */
+.pat-zone {
+  position: absolute; z-index: 6; cursor: pointer;
+  background: transparent; border-radius: 50%;
+  /* invisible by design; uncomment for debugging:
+     background: rgba(244,114,182,.18); outline: 1px dashed #ec4899; */
+}
+#pat-head { left: 29%; top: 1%; width: 42%; height: 27%; }
+#pat-cheek { left: 57%; top: 17%; width: 24%; height: 15%; }
+#pat-hearts {
+  position: absolute; inset: 0; z-index: 7; pointer-events: none; overflow: hidden;
+}
+.pat-heart {
+  position: absolute; color: #ec4899; font-weight: 800; pointer-events: none;
+  text-shadow: 0 2px 6px rgba(236,72,153,.5);
+  animation: pat-heart-float 1.15s ease-out forwards;
+}
+@keyframes pat-heart-float {
+  0% { opacity: 0; transform: translateY(6px) scale(.6) rotate(0deg); }
+  18% { opacity: 1; }
+  100% { opacity: 0; transform: translateY(-52px) scale(1.15) rotate(14deg); }
+}
+#stage.patted #still, #stage.patted .clip.active {
+  animation: pat-squish .55s cubic-bezier(.28, 1.6, .4, 1);
+  transform-origin: 50% 100%;
+}
+@keyframes pat-squish {
+  0% { scale: 1 1; } 30% { scale: 1.07 .88; }
+  55% { scale: .97 1.05; } 100% { scale: 1 1; }
+}
+#stage.flustered #still, #stage.flustered .clip.active {
+  filter: saturate(1.25) brightness(1.04);
+}
+
+/* ---------- 10. Emotion expressions ---------- */
+#emo-overlay {
+  position: absolute; z-index: 5; top: 4%; right: 7%;
+  font-size: 21px; font-weight: 800; pointer-events: none;
+  opacity: 0; transform: scale(.7);
+  transition: opacity .25s ease, transform .25s ease;
+  text-shadow: 0 2px 8px rgba(255,255,255,.8);
+}
+#stage[class*="emo-"] #emo-overlay { opacity: 1; transform: scale(1); }
+#stage.emo-hype #emo-overlay { color: #f59e0b; animation: emo-shake .4s ease infinite; }
+#stage.emo-love #emo-overlay { color: #ec4899; animation: emo-float 1.2s ease-in-out infinite; }
+#stage.emo-annoyed #emo-overlay { color: #dc2626; }
+#stage.emo-sad #emo-overlay { color: #60a5fa; animation: emo-droop 1.6s ease-in-out infinite; }
+#stage.emo-proud #emo-overlay { color: #9333ea; animation: emo-float 1.4s ease-in-out infinite; }
+#stage.emo-love #still, #stage.emo-love .clip.active { filter: saturate(1.2); }
+#stage.emo-annoyed #still, #stage.emo-annoyed .clip.active { filter: saturate(1.1) hue-rotate(-8deg); }
+#stage.emo-sad #still, #stage.emo-sad .clip.active { filter: saturate(.75) brightness(.97); }
+@keyframes emo-shake { 0%,100% { transform: rotate(-4deg) scale(1.05); } 50% { transform: rotate(4deg) scale(1.12); } }
+@keyframes emo-float { 0%,100% { transform: translateY(0); } 50% { transform: translateY(-5px); } }
+@keyframes emo-droop { 0%,100% { transform: translateY(0); } 50% { transform: translateY(4px); } }
+
+/* ---------- 11. Lip-sync mouth ---------- */
+/* Approximate mouth position on the waist-up clips (head centred,
+ * mouth roughly a third down the stage). Per-clip poses vary — this is
+ * a synced-ish overlay, not tracked to the render's real mouth. */
+#lip-mouth {
+  position: absolute; z-index: 5; left: 50%; top: 30.5%;
+  width: 7.5%; height: 6px; min-height: 2px;
+  transform: translateX(-50%);
+  border-radius: 50%;
+  background: radial-gradient(ellipse at 50% 40%, #be5a83, #8e2f56 75%);
+  box-shadow: inset 0 -1px 2px rgba(0,0,0,.35), 0 0 0 1px rgba(142,47,86,.25);
+  opacity: 0; transition: opacity .18s ease;
+  pointer-events: none;
+}
+#stage.lip-syncing #lip-mouth { opacity: .92; }
+
+/* ---------- Modified-4a. Random eating ---------- */
+#eat-overlay {
+  position: absolute; z-index: 5; left: 50%; bottom: 26%;
+  transform: translateX(-50%);
+  display: flex; flex-direction: column; align-items: center; gap: 0;
+  pointer-events: none; opacity: 0; transition: opacity .3s ease;
+}
+#stage.eating #eat-overlay { opacity: 1; }
+#eat-prop { font-size: 46px; animation: eat-bob .45s ease-in-out infinite; filter: drop-shadow(0 4px 8px rgba(61,36,54,.35)); }
+#eat-nom {
+  font-size: 12.5px; font-weight: 800; color: #9d174d;
+  background: rgba(255,247,251,.92); border: 1.5px solid #f9a8d4;
+  border-radius: 999px; padding: 1px 9px; margin-top: -6px;
+  animation: eat-nom-pop .9s ease-in-out infinite;
+}
+@keyframes eat-bob { 0%,100% { transform: translateY(0) rotate(-3deg); } 50% { transform: translateY(-5px) rotate(3deg); } }
+@keyframes eat-nom-pop { 0%,100% { transform: scale(1); } 50% { transform: scale(1.12); } }
+#stage.eating #still, #stage.eating .clip.active { animation: eat-chew .45s ease-in-out infinite; }
+@keyframes eat-chew { 0%,100% { translate: 0 0; } 50% { translate: 0 -2px; } }
+
+/* Gaming perf mode: freeze batch-R animations with everything else. */
+body.perf-mode #bongo, body.perf-mode #eat-overlay,
+body.perf-mode #emo-overlay, body.perf-mode #lip-mouth { display: none !important; }
+body.perf-mode #stage #still, body.perf-mode #stage .clip { animation: none !important; }
+
+/* Inner thoughts + mail burst (merge additions) */
+#thought-bubble{position:absolute;top:12%;left:50%;transform:translateX(-50%);
+  max-width:80%;padding:4px 10px;border-radius:999px;font-size:11px;font-style:italic;
+  color:#7e3a63;background:rgba(255,255,255,.55);opacity:0;transition:opacity .6s;
+  pointer-events:none;z-index:4;text-align:center}
+#thought-bubble.show{opacity:.75}
+#mail-burst{position:absolute;top:38%;left:50%;transform:translate(-50%,-50%) scale(.6);
+  font-size:20px;font-weight:800;color:#db2777;background:rgba(255,255,255,.9);
+  padding:8px 14px;border-radius:16px;opacity:0;pointer-events:none;z-index:5;
+  transition:all .25s}
+#mail-burst.show{opacity:1;transform:translate(-50%,-50%) scale(1)}

@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta http-equiv="Content-Security-Policy"
+        content="default-src 'self'; media-src 'self' file: blob:; img-src 'self' file: data:; style-src 'self' 'unsafe-inline'; script-src 'self'" />
+  <title>Mocha Wardrobe</title>
+  <link rel="stylesheet" href="wardrobe.css" />
+</head>
+<body>
+  <main>
+    <h1>✦ Mocha Wardrobe ✦</h1>
+    <p class="lede">
+      Every outfit is <strong>unlocked, forever</strong> — no drops, no grind.
+      Pick one and she wears it (well… see the honest note below). The
+      <strong>Dreams</strong> tab is her dream journal: one dream a night,
+      written down after 3am.
+    </p>
+
+    <div class="tabs" role="tablist">
+      <button id="tab-wardrobe" type="button" class="tab active">Wardrobe</button>
+      <button id="tab-dreams" type="button" class="tab">Dream Journal 🌙</button>
+    </div>
+
+    <section id="pane-wardrobe">
+      <div class="card note-card">
+        <h2>Honest note about the art</h2>
+        <p id="art-note" class="fine">Loading…</p>
+      </div>
+      <p class="fine">Currently wearing: <strong id="current-name">—</strong></p>
+      <div id="outfits">Loading outfits…</div>
+      <div id="wear-status" class="fine"></div>
+    </section>
+
+    <section id="pane-dreams" hidden>
+      <div class="card note-card">
+        <h2>How dreams work</h2>
+        <p class="fine">
+          Once per night, on the first launch at or after 3:00am, Mocha
+          writes down one dream — from her local template banks (seeded by
+          the date), or from the local Ollama brain when it's running.
+          In the morning she tells you about it, once. Kept locally in
+          <code>dreams.json</code>, newest first, last 90 entries.
+        </p>
+      </div>
+      <div id="dreams">Loading dreams…</div>
+    </section>
+  </main>
+  <script src="wardrobe.js"></script>
+</body>
+</html>

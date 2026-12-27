@@ -8,7 +8,9 @@
   <link rel="stylesheet" href="styles.css" />
   <link rel="stylesheet" href="music.css" />
   <link rel="stylesheet" href="gremlin.css" />
+  <link rel="stylesheet" href="goose.css" />
   <link rel="stylesheet" href="weather-window.css" />
+  <link rel="stylesheet" href="ideas-r.css" />
 </head>
 <body>
   <div id="app" class="size-M">
@@ -82,17 +84,30 @@
       <div id="mechanic" hidden><span id="wrench">🔧</span><span id="sparks">✦ ✧ ✦</span></div>
       <video id="video-a" class="clip active" muted loop autoplay playsinline></video>
       <video id="video-b" class="clip" muted loop autoplay playsinline></video>
+      <!-- idea batch R: bongo / lip-sync / emotion / eating / head-pats -->
+      <div id="bongo" aria-hidden="true">
+        <div class="bongo-pad bongo-pad-l"><span class="bongo-paw bongo-paw-l">🐾</span></div>
+        <div class="bongo-pad bongo-pad-r"><span class="bongo-paw bongo-paw-r">🐾</span></div>
+      </div>
+      <div id="lip-mouth" aria-hidden="true"></div>
+      <div id="emo-overlay" aria-hidden="true"></div>
+      <div id="eat-overlay" aria-hidden="true"><span id="eat-prop">🍜</span><span id="eat-nom">nom</span></div>
+      <div id="pat-hearts" aria-hidden="true"></div>
+      <div id="pat-head" class="pat-zone" title="Pat Mocha's head"></div>
+      <div id="pat-cheek" class="pat-zone" title="Pat Mocha's cheek"></div>
       <div id="resize-handle" title="Drag to resize Mocha"></div>
     </section>
   </div>
   <script src="music.js"></script>
   <script src="gremlin.js"></script>
+  <script src="goose.js"></script>
   <script src="voice.js"></script>
   <script src="weather-window.js"></script>
   <script src="voice-local.js"></script>
   <script src="brain-local.js"></script>
   <script src="image-gen.js"></script>
   <script src="game-commentary.js"></script>
+  <script src="ideas-r.js"></script>
   <script src="renderer.js"></script>
   <div id="update-progress-top" hidden>
     <div id="update-progress-label">🔧 updating… 0%</div>

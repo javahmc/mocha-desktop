@@ -209,6 +209,12 @@ const DEFAULT_CONFIG = {
   gameCommentaryOllamaModel: '',
   gameCommentaryCatParadeOnWin: true,
   gameCommentaryMaxPerHour: 40,
+  // v5.6 ideas-W: wardrobe + dream journal + watch-together (YouTube)
+  desktopOutfit: 'signature',    // modules/wardrobe.js catalog id; persisted by Wear This
+  watchTogetherEnabled: false,   // default OFF — tray toggle opts in
+  watchTogetherMinSec: 45,       // commentary cadence 45-70s while YouTube is foreground
+  watchTogetherMaxSec: 70,
+  watchTogetherMaxPerHour: 60,
   // v5.3 Animation Studio (local ComfyUI video renders, overnight queue)
   studioComfyUrl: 'http://127.0.0.1:8188',
   studioBackend: 'wan',          // wan (quality) | ltx (fast)
@@ -237,6 +243,25 @@ const DEFAULT_CONFIG = {
   dndKeywords: null,             // null = lifecycle defaults
   speechBubbleSeconds: 8,
   autoRestartUpdate: true,       // v5.5.2 restart herself to update when idle 5+ min        // v5.5.2 ephemeral speech bubble: 5|8|15|60|300|0=sticky
+  // Idea batch M (main-process features; modules/ideas-m.js)
+  proactiveEnabled: true,        // 9: proactive speaking, ~25-45 min context quips
+  proactiveMinMinutes: 25,
+  proactiveMaxMinutes: 45,
+  proactiveThoughtsEnabled: true, // 8a: inner-thoughts sub-toggle under proactive
+  proactiveThoughtChance: 0.35,  // chance a proactive beat also emits mocha:thought
+  mailSignalEnabled: true,       // M5: 'We got mail' mocha:mail event on recruiter keywords
+  deepSleepEnabled: true,        // M4b: sleepy + goodnight once after deepSleepMinutes idle
+  deepSleepMinutes: 180,         // 3 hours (tray-noted; separate from 90-min AFK ambient)
+  voiceInterruptEnabled: true,   // 12: barge-in — speech energy while TTS plays stops speech
+  voiceInterruptEnergyThreshold: 0.05, // RMS-ish 0..1 mic energy threshold
+  // GOOSE MODE (idea 3, LAST): opt-in chaos, OFF by default — NEVER true
+  // unless Coffee flips the tray toggle. Renderer-only visual overlays
+  // (renderer/goose.js): fake cursor, dragged notes, paw prints, honks.
+  // No real cursor control, no other-window moves, no file/icon changes.
+  gooseModeEnabled: false,
+  gooseMinMinutes: 3,            // chaos beat cadence: every 3–7 min while ON
+  gooseMaxMinutes: 7,
+  // 20 Boss key (Ctrl+Alt+B) intentionally has NO config key: session state only.
 };
 
 let win = null;          // floating pet window
@@ -244,6 +269,7 @@ let bridgeWin = null;    // hidden space window
 let setupWin = null;     // one-time setup window
 let voiceLabWin = null;  // v5.1 Voice Lab window
 let studioWin = null;    // v5.3 Animation Studio window
+let wardrobeWin = null;  // v5.6 Wardrobe + Dream Journal window
 let privacyWin = null;   // v5.4 Privacy Dashboard window
 let heroWin = null;      // v5.3 hero startup overlay
 let ambientWin = null;   // v3 fullscreen ambient window
@@ -855,6 +881,11 @@ async function pollActivity() {
         if (!isOwnPrompt) deliverReply(r);
       }
     }
+    // Idea batch M (M5): activity bubble text counts as activity text too.
+    if (fetched.bubbleMessage && fetched.bubbleMessage !== activity.bubbleMessage
+        && typeof mailWatcher !== 'undefined' && mailWatcher) {
+      mailWatcher.check(fetched.bubbleMessage, 'activity');
+    }
     const threadPending = thread.some((t) => t.status !== 'answered');
     const fromPresence = presenceToStatus(fetched.presence);
     const status = pending.size > 0 || threadPending
@@ -918,6 +949,70 @@ function buildMenu() {
       label: state.bubbleVisible ? 'Hide speech bubble' : 'Show speech bubble',
       accelerator: 'Ctrl+Shift+M',
       click: toggleBubble,
+    },
+    {
+      // Idea batch M (20): boss key — session state only, nothing persisted.
+      label: (typeof bossKey !== 'undefined' && bossKey && bossKey.isHidden())
+        ? '👀 Boss key: bring Mocha back (Ctrl+Alt+B)'
+        : '🙈 Boss key: hide Mocha instantly (Ctrl+Alt+B)',
+      accelerator: 'Ctrl+Alt+B',
+      click: () => toggleBossKey(),
+    },
+    {
+      // Idea batch M (9 + 8a + M5 + 12): proactive family of toggles.
+      label: 'Proactive speaking (every ~25–45 min)',
+      submenu: [
+        {
+          label: 'Proactive quips',
+          type: 'checkbox',
+          checked: config.proactiveEnabled !== false,
+          click: () => {
+            config.proactiveEnabled = config.proactiveEnabled === false;
+            saveConfig();
+            refreshTrayMenu();
+          },
+        },
+        {
+          label: 'Inner thoughts (mocha:thought)',
+          type: 'checkbox',
+          checked: config.proactiveThoughtsEnabled !== false,
+          click: () => {
+            config.proactiveThoughtsEnabled = config.proactiveThoughtsEnabled === false;
+            saveConfig();
+            refreshTrayMenu();
+          },
+        },
+        {
+          label: (() => {
+            const st = (typeof proactive !== 'undefined' && proactive) ? proactive.status() : null;
+            return st && st.lastFiredAt
+              ? 'Last quip: ' + new Date(st.lastFiredAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
+              : 'No proactive quip yet this session';
+          })(),
+          enabled: false,
+        },
+        { type: 'separator' },
+        {
+          label: '“We got mail” signal (recruiter keywords)',
+          type: 'checkbox',
+          checked: config.mailSignalEnabled !== false,
+          click: () => {
+            config.mailSignalEnabled = config.mailSignalEnabled === false;
+            saveConfig();
+            refreshTrayMenu();
+          },
+        },
+        {
+          label: 'Voice interruption (barge-in stops speech)',
+          type: 'checkbox',
+          checked: config.voiceInterruptEnabled !== false,
+          click: () => {
+            config.voiceInterruptEnabled = config.voiceInterruptEnabled === false;
+            saveConfig();
+            refreshTrayMenu();
+          },
+        },
+      ],
     },
     { type: 'separator' },
     {
@@ -1042,6 +1137,26 @@ function buildMenu() {
     {
       label: 'Animation Studio — render her animations on your GPU 🎬',
       click: openStudio,
+    },
+    {
+      label: 'Wardrobe — outfits + dream journal 👗🌙',
+      click: openWardrobe,
+    },
+    {
+      label: 'Watch together (YouTube)'
+        + (watchTogether && watchTogether.getState().watching ? ' — watching now 👀' : ''),
+      type: 'checkbox',
+      checked: !!config.watchTogetherEnabled,
+      click: () => {
+        config.watchTogetherEnabled = !config.watchTogetherEnabled;
+        saveConfig();
+        if (watchTogether) watchTogether.refresh();
+        if (config.watchTogetherEnabled) startForegroundPolling();
+        refreshTrayMenu();
+        send('mocha:quip', config.watchTogetherEnabled
+          ? 'Watch together ON 📺 YouTube up front = couch commentary, TikTok-comment style. Title text only, no screenshots, promise.'
+          : 'Watch together off. Just us and the silence then.');
+      },
     },
     {
       label: 'Overnight render queue (while AFK)',
@@ -1238,6 +1353,23 @@ function buildMenu() {
     { label: 'Stop manual game session', click: () => gameCommentary.stopManual() },
     { label: 'Throw cursor toy ✦ (Ctrl+Shift+T)', click: () => { showPet(); gremlinCommand('cursor-toy'); } },
     { label: 'Icon mischief', click: () => { showPet(); gremlinCommand('icon-mischief'); } },
+    {
+      // GOOSE MODE (idea 3, LAST): opt-in chaos, OFF by default. Warning in
+      // the label on purpose — beats fake-steal the cursor (prop only),
+      // drag memes/notes, leave paw prints and honk every ~3–7 min.
+      // Esc in the pet window or this toggle stops it instantly.
+      label: '🪿 Goose mode (chaos) — ⚠️ fake-cursor theft, meme dragging, honking',
+      type: 'checkbox',
+      checked: config.gooseModeEnabled === true,
+      click: () => setPrivacyToggle('gooseModeEnabled',
+        config.gooseModeEnabled !== true),
+    },
+    {
+      label: config.gooseModeEnabled === true
+        ? 'Goose mode is ON (Esc stops it instantly)'
+        : 'Goose mode is OFF (default — chaos is opt-in only)',
+      enabled: false,
+    },
     {
       label: 'Window-edge sitting',
       type: 'checkbox',
@@ -1453,6 +1585,23 @@ function buildMenu() {
               refreshTrayMenu();
             },
           })),
+        },
+        {
+          // Idea batch M (M4b): deep sleep is a separate, deeper threshold
+          // on top of AFK super-idle — sleepy + one goodnight, no ambient change.
+          label: 'Deep sleep after 3 hours idle (goodnight once)',
+          type: 'checkbox',
+          checked: config.deepSleepEnabled !== false,
+          click: () => {
+            config.deepSleepEnabled = config.deepSleepEnabled === false;
+            if (!config.deepSleepMinutes) config.deepSleepMinutes = 180;
+            saveConfig();
+            refreshTrayMenu();
+          },
+        },
+        {
+          label: 'Deep sleep threshold: 3 hours idle (180 min)',
+          enabled: false,
         },
         {
           label: 'AFK super-idle → ambient (any input wakes her)',
@@ -1823,6 +1972,29 @@ function openStudio() {
   studioWin.on('closed', () => { studioWin = null; });
 }
 
+/* ---------- v5.6 Wardrobe + Dream Journal window ----------
+ * One window, two tabs (Wardrobe | Dream Journal) — follows the Voice
+ * Lab / Studio single-instance pattern. */
+function openWardrobe() {
+  if (wardrobeWin && !wardrobeWin.isDestroyed()) {
+    wardrobeWin.show(); wardrobeWin.focus(); return;
+  }
+  wardrobeWin = new BrowserWindow({
+    width: 760,
+    height: 880,
+    title: 'Mocha Wardrobe',
+    autoHideMenuBar: true,
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+    },
+  });
+  wardrobeWin.loadFile(path.join(__dirname, 'renderer', 'wardrobe.html'));
+  wardrobeWin.on('closed', () => { wardrobeWin = null; });
+}
+
 /* ---------- v5.3 hero startup overlay ----------
  * Fullscreen-ish, skippable (click/Esc/ended/12s safety in renderer).
  * Plays the studio-assigned startup clip; until Coffee renders one, the
@@ -2113,6 +2285,9 @@ function deliverReply(reply) {
     pendingCount: pending.size, unreadCount: state.unreadCount || 0, seenNow,
   });
   gameCommentary.notifyReplyText(text);
+  // Idea batch M (M5): 'We got mail' — recruiter/interview/submission/offer
+  // keywords in a fresh bridge reply fire mocha:mail + milestone burst.
+  if (typeof mailWatcher !== 'undefined' && mailWatcher) mailWatcher.check(text, 'bridge-reply');
   send('mocha:unread', { count: state.unreadCount || 0, bounce: !seenNow });
   updateTrayBadge();
   setActivity(pending.size > 0 ? 'thinking' : 'happy');
@@ -2283,7 +2458,9 @@ function openAmbient() {
   ambientWin.on('closed', () => {
     ambientWin = null;
     superIdleAmbient = null; // manual exit also ends super-idle ownership
-    if (!quitting) showPet(); // back to floating Mocha
+    // Boss key (batch M): if she was hidden by Ctrl+Alt+B, closing ambient
+    // must NOT bring the pet back — restore is the boss key's job.
+    if (!quitting && !(typeof bossKey !== 'undefined' && bossKey && bossKey.isHidden())) showPet(); // back to floating Mocha
     refreshTrayMenu();
   });
 }
@@ -2467,7 +2644,8 @@ function setPrivacyToggle(key, value) {
   const boolKeys = ['privacyMasterPause', 'perfModeEnabled', 'dndEnabled',
     'dndScheduleEnabled', 'dndAutoFullscreen', 'dndAutoInterview', 'shrinkOnFullscreen',
     'voiceWakeWordEnabled', 'faceTrackEnabled', 'screenAware',
-    'musicEnabled', 'gameCommentaryEnabled', 'gremlinWindowPerch'];
+    'musicEnabled', 'gameCommentaryEnabled', 'gremlinWindowPerch',
+    'gooseModeEnabled'];
   if (boolKeys.includes(key)) config[key] = !!value;
   else if (key === 'dndStart' || key === 'dndEnd') {
     if (lifecycle.parseHHMM(value) == null) return privacySnapshot();
@@ -2512,6 +2690,12 @@ function setPrivacyToggle(key, value) {
   if (key === 'gremlinWindowPerch') {
     if (value) startForegroundPolling();
     else gremlinCommand('perch-off');
+  }
+  if (key === 'gooseModeEnabled') {
+    // Renderer goose module starts/stops its scheduler on this; disabling
+    // also wipes every goose overlay node immediately (goose.js stop path).
+    sendRaw('mocha:goose-config', { enabled: !!value });
+    if (value) showPet();
   }
   evaluatePerfAndDnd(true);
   refreshTrayMenu();
@@ -2626,7 +2810,9 @@ function teardownAll() {
   if (brainLocal) brainLocal.abort();
   try { gameCommentary.stop(); } catch (_) {}
   try { imageGen.stop(); } catch (_) {}
+  if (watchTogether) { try { watchTogether.stop(); } catch (_) {} }
   stopSuperIdleWatchers();
+  try { proactive.stop(); } catch (_) {}
   stopForegroundPolling();
   stopReplyPolling();
   stopActivityPolling();
@@ -2646,10 +2832,10 @@ function teardownAll() {
   if (sessionMark) sessionMark.markClean();
   if (tray && !tray.isDestroyed()) tray.destroy();
   tray = null;
-  for (const w of [ambientWin, setupWin, voiceLabWin, studioWin, privacyWin, heroWin, bridgeWin, win]) {
+  for (const w of [ambientWin, setupWin, voiceLabWin, studioWin, wardrobeWin, privacyWin, heroWin, bridgeWin, win]) {
     if (w && !w.isDestroyed()) w.destroy();
   }
-  ambientWin = setupWin = voiceLabWin = studioWin = privacyWin = heroWin = bridgeWin = win = null;
+  ambientWin = setupWin = voiceLabWin = studioWin = wardrobeWin = privacyWin = heroWin = bridgeWin = win = null;
 }
 /* quitApp/restartApp/teardownAll defined in v5.4 lifecycle block above. */
 function restartApp() {
@@ -2701,7 +2887,9 @@ function quitApp() {
   if (brainLocal) brainLocal.abort();
   gameCommentary.stop();
   imageGen.stop();
+  if (watchTogether) watchTogether.stop();
   stopSuperIdleWatchers();
+  try { proactive.stop(); } catch (_) {}
   stopForegroundPolling();
   stopReplyPolling();
   stopActivityPolling();
@@ -2711,10 +2899,10 @@ function quitApp() {
   updater.dispose();
   if (tray && !tray.isDestroyed()) tray.destroy();
   tray = null;
-  for (const w of [ambientWin, setupWin, voiceLabWin, studioWin, heroWin, bridgeWin, win]) {
+  for (const w of [ambientWin, setupWin, voiceLabWin, studioWin, wardrobeWin, heroWin, bridgeWin, win]) {
     if (w && !w.isDestroyed()) w.destroy();
   }
-  ambientWin = setupWin = voiceLabWin = studioWin = heroWin = bridgeWin = win = null;
+  ambientWin = setupWin = voiceLabWin = studioWin = wardrobeWin = heroWin = bridgeWin = win = null;
   app.quit();
 }
 
@@ -2774,6 +2962,7 @@ function foregroundHelperPath() {
 function pollForegroundWindow() {
   if (quitting) return;
   if (!config.gremlinWindowPerch && !config.gameCommentaryEnabled
+      && !config.watchTogetherEnabled
       && config.afkSuperIdleEnabled === false && !(config.musicSuperIdleMinutes > 0)
       && config.perfModeEnabled === false && !config.dndAutoFullscreen
       && !config.dndAutoInterview) return;
@@ -2807,6 +2996,8 @@ function pollForegroundWindow() {
       evaluatePerfAndDnd();
       // Title stays on this PC: renderer only, never logged or sent anywhere.
       gameCommentary.notifyForegroundWindow(raw); // title stays on this PC
+      // v5.6 watch-together: title TEXT only, local only, no screenshots.
+      if (watchTogether) watchTogether.notifyForegroundTitle(lastForegroundTitle);
       send('mocha:foreground-window', { ...raw, ...rect });
     } catch (_) { /* one bad sample is fine; next poll retries */ }
   });
@@ -2815,6 +3006,7 @@ function pollForegroundWindow() {
 function startForegroundPolling() {
   stopForegroundPolling();
   if (!config.gremlinWindowPerch && !config.gameCommentaryEnabled
+      && !config.watchTogetherEnabled
       && config.afkSuperIdleEnabled === false && !(config.musicSuperIdleMinutes > 0)
       && config.perfModeEnabled === false && !config.dndAutoFullscreen
       && !config.dndAutoInterview) return;
@@ -2876,6 +3068,12 @@ function initLocalModules() {
     onState: (s) => {
       const changed = s.wakeListening !== voiceWakeState.wakeListening;
       voiceWakeState = s;
+      // Idea batch M (12): voice-local-state snapshots already carry
+      // { speaking: event|null, wakeListening } — feed the barge-in watcher.
+      if (typeof voiceInterrupt !== 'undefined' && voiceInterrupt) {
+        voiceInterrupt.noteSpeaking(s.speaking || null);
+        voiceInterrupt.noteWakeListening(!!s.wakeListening);
+      }
       if (changed) refreshTrayMenu();
     },
   });
@@ -2994,6 +3192,85 @@ registerAnimationStudioIpc(ipcMain, animationStudio, {
   },
 });
 
+/* ---------- v5.6 ideas-W: wardrobe + dream journal + watch-together ----
+ * Wardrobe: catalog in modules/wardrobe.js; Wear This persists
+ * config.desktopOutfit + quip (honest note in the UI: pet art swaps only
+ * when a matching Studio render is assigned — see wardrobeState()).
+ * Dreams: <userData>/dreams.json, one entry/night, generated on first
+ * launch/activity at/after 03:00 local; template banks seeded by date,
+ * local Ollama dream when the brain is ready, template fallback.
+ * Watch-together: YouTube-only couch commentary from foreground TITLE
+ * text (local only, no screenshots), 45-70s cadence, paused on typing/DND. */
+const wardrobeCatalog = require('./modules/wardrobe');
+const dreamsModule = require('./modules/dreams');
+const { createWatchTogether } = require('./modules/watch-together');
+const dreamStore = dreamsModule.createDreamStore({ userDataDir: userDataDir() });
+let watchTogether = null;
+
+wardrobeCatalog.registerWardrobeIpc(ipcMain, {
+  getConfig: () => config,
+  setConfig: (patch) => { Object.assign(config, patch); saveConfig(); },
+  say: (text) => send('mocha:quip', text),
+  openWindow: openWardrobe,
+  getAssignments: () => { try { return animationStudio.assignments(); } catch (_) { return {}; } },
+});
+dreamsModule.registerDreamsIpc(ipcMain, dreamStore);
+
+watchTogether = createWatchTogether({
+  getConfig: () => config,
+  send, // emits 'mocha:watch' — renderer shows it as a speech quip
+  isTyping: () => behavior.typing,
+  isQuiet: () => quietMode(),
+  isPaused: () => sensorsPaused(),
+});
+
+let dreamCheckInFlight = false;
+async function maybeGenerateDream() {
+  if (dreamCheckInFlight || quitting) return;
+  dreamCheckInFlight = true;
+  try {
+    const store = dreamStore.load();
+    const now = new Date();
+    const today = dreamsModule.localDateStr(now);
+    if (dreamsModule.dreamDue(store, now)) {
+      let entry = null;
+      // Optional local-brain dream: only when Ollama is actually ready.
+      // 20s ceiling; ANY failure falls back to the date-seeded template.
+      try {
+        const st = brainLocal ? await brainLocal.status() : null;
+        if (st && st.ready) {
+          const res = await Promise.race([
+            brainLocal.chat(
+              'Invent ONE short, whimsical dream you (Mocha) had last night '
+              + 'about life on Coffee\'s desktop — taskbar, wallpaper, his '
+              + 'games, Orlando, your outfits. 2-3 sentences, first person, '
+              + 'funny and a little surreal. No preamble, just the dream.',
+              { fresh: true, temperature: 1.0 }),
+            new Promise((resolve) => setTimeout(
+              () => resolve({ ok: false, error: 'timeout' }), 20000)),
+          ]);
+          const text = res && res.ok ? String(res.text || '').trim() : '';
+          if (text.length >= 30) {
+            entry = { date: today, text: text.slice(0, 1200), source: 'ollama' };
+          }
+        }
+      } catch (_) { /* template fallback below */ }
+      if (!entry) entry = dreamsModule.templateDream(today);
+      dreamStore.addEntry(entry);
+    }
+    // Morning quip, exactly once per date (claimed + persisted first).
+    const claim = dreamStore.claimMorningQuip(today);
+    if (claim && !quietMode()) {
+      const text = String(claim.text || '');
+      const short = text.length > 220 ? text.slice(0, 217).trimEnd() + '…' : text;
+      send('mocha:quip', 'I dreamed… ' + short
+        + ' 🌙 (full entry in my dream journal — tray → Wardrobe)');
+    }
+  } catch (_) { /* dreams must never break launch */ } finally {
+    dreamCheckInFlight = false;
+  }
+}
+
 /* Idle mood profiles: which ambient she slips into when super-idle fires. */
 const IDLE_MOODS = ['auto', 'dance', 'cozy', 'scenes', 'cheeks', 'off'];
 const MOOD_LABELS = {
@@ -3075,6 +3352,113 @@ const afkSuperIdle = createAfkSuperIdle({
   say: (text) => send('mocha:quip', text),
 });
 
+/* ---------- Idea batch M: boss key / proactive / thoughts / mail /
+ * deep sleep / voice interruption (modules/ideas-m.js) ----------
+ * All decisions live in the module; this block only wires Electron
+ * objects (windows, tray, shortcuts, powerMonitor) into it. */
+const ideasM = require('./modules/ideas-m');
+let lastScreenContext = null; // last local-vision quip text (8a screen-context)
+
+const bossKey = ideasM.createBossKey({
+  log: (tag, msg, extra) => { if (logger) logger.info(tag, msg, extra || {}); },
+  onHide: () => {
+    // Snapshot already captured by toggle(); hide pet+bubble, then ambient.
+    if (win && !win.isDestroyed() && win.isVisible()) win.hide();
+    if (ambientWin && !ambientWin.isDestroyed()) closeAmbient(); // closed handler respects bossKey
+  },
+  onRestore: (snap) => {
+    if (snap.petVisible !== false) showPet();
+    if (state.bubbleVisible) send('mocha:bubble', true);
+    if (snap.ambientOpen) openAmbient();
+    refreshTrayMenu();
+  },
+});
+function toggleBossKey() {
+  const res = bossKey.toggle({
+    petVisible: !!(win && !win.isDestroyed() && win.isVisible()),
+    bubbleVisible: !!state.bubbleVisible,
+    ambientOpen: !!(ambientWin && !ambientWin.isDestroyed()),
+  });
+  if (logger) logger.info('boss-key', res.hidden ? 'hidden (Ctrl+Alt+B)' : 'restored (Ctrl+Alt+B)');
+  refreshTrayMenu();
+  return res;
+}
+
+const mailWatcher = ideasM.createMailWatcher({
+  onMail: (hit) => {
+    if (config.mailSignalEnabled === false) return;
+    if (logger) logger.info('mail', `'We got mail' — ${hit.kind}: ${hit.matched}`, hit);
+    // Renderer renders the envelope later (batch R); event + log for now.
+    send('mocha:mail', hit);
+    // Milestone burst hook (existing patterns): milestone animation +
+    // cat parade. send() already holds celebrations under DND/perf.
+    send('mocha:animate', { state: 'milestone', manual: true });
+    if (config.gremlinCatParadeOnReply !== false) gremlinCommand('cat-parade', { reason: 'mail-' + hit.kind });
+    // Voice hook (existing pattern): 'recruiter' is a renderer voice event.
+    if (hit.kind === 'offer' || hit.kind === 'interview') {
+      send('mocha:voice', { event: 'recruiter', text: `We got mail — ${hit.label} Check the bubble, Coffee.` });
+    }
+  },
+});
+
+const proactive = ideasM.createProactive({
+  getConfig: () => config,
+  sendQuip: (text) => send('mocha:quip', text), // renderer voices quips (idle event)
+  sendThought: (payload) => sendRaw('mocha:thought', payload), // control/data event: bypass DND hold
+  log: (tag, msg, extra) => { if (logger) logger.info(tag, msg, extra || {}); },
+  getContext: () => {
+    const hour = new Date().getHours();
+    const voiceQuiet = config.voiceQuietHours !== false && (hour >= 23 || hour < 7);
+    let gc = null;
+    try { gc = gameCommentary.getState(); } catch (_) {}
+    return {
+      hour,
+      pendingCount: pending.size,
+      unreadCount: state.unreadCount || 0,
+      typing: !!behavior.typing,
+      quiet: quietMode() || voiceQuiet,
+      perf: perfActive,
+      fullscreenOrGame: foregroundIsFullscreen() || !!(gc && (gc.manual || gc.active)),
+      // No main-process weather cache exists (weather lives in the
+      // renderer, localStorage-cached) — null = module skips weather quips.
+      weather: null,
+      visionText: lastScreenContext,
+      bossHidden: bossKey.isHidden(),
+      petVisible: !!(win && !win.isDestroyed() && win.isVisible()),
+    };
+  },
+});
+
+const deepSleep = ideasM.createDeepSleep({
+  getConfig: () => config,
+  getIdleSec: systemIdleSeconds,
+  log: (tag, msg, extra) => { if (logger) logger.info(tag, msg, extra || {}); },
+  onDeepSleep: ({ idleSec }) => {
+    // Once per 3h+ idle stretch (module guarantees once): sleepy state +
+    // a single goodnight bubble. The 90-min AFK ambient flow above is
+    // untouched — this only adds the deeper threshold on top of it.
+    send('mocha:animate', { state: 'sleepy', manual: true });
+    send('mocha:quip', 'Three hours quiet… I\'m calling it. Goodnight, Coffee 🌙 I\'ll be right here when you\'re back.');
+    setActivity('sleepy');
+    if (logger) logger.info('deep-sleep', 'goodnight sent', { idleSec });
+  },
+});
+
+const voiceInterrupt = ideasM.createVoiceInterrupt({
+  getConfig: () => config,
+  log: (tag, msg, extra) => { if (logger) logger.info(tag, msg, extra || {}); },
+  // No main-process TTS stop/abort hook exists (playback is renderer-side:
+  // MochaVoice.stop / mochaVoiceLocal.stopSpeaking) — return false and let
+  // the mocha:voice-interrupt event carry it; batch R stops speech there.
+  stopSpeech: () => false,
+  emitInterrupt: (payload) => sendRaw('mocha:voice-interrupt', payload),
+});
+/* Speech energy reaches main here (renderer mic analyser, batch R) or
+ * from any future wake pipeline calling voiceInterrupt.noteEnergy(). */
+ipcMain.on('mocha:voice-energy', (_e, payload) => {
+  if (payload && typeof payload === 'object') voiceInterrupt.noteEnergy(payload);
+});
+
 /* Music super-idle + wake watcher (30s tick):
  * - continuous dancing >= musicSuperIdleMinutes AND system idle >= 5 min
  *   AND not busy AND mood allows -> fullscreen dance party.
@@ -3114,11 +3498,13 @@ function startSuperIdleWatchers() {
   if (superIdleTimer) clearInterval(superIdleTimer);
   superIdleTimer = setInterval(superIdleTick, 30000);
   if (afkSuperIdle.start) afkSuperIdle.start();
+  if (deepSleep.start) deepSleep.start(); // batch M 4b: 3h deep-sleep watcher
   if (animationStudio.start) animationStudio.start(); // overnight scheduler
 }
 function stopSuperIdleWatchers() {
   if (superIdleTimer) { clearInterval(superIdleTimer); superIdleTimer = null; }
   if (afkSuperIdle.stop) afkSuperIdle.stop();
+  if (deepSleep.stop) deepSleep.stop();
   if (animationStudio.stop) animationStudio.stop();
 }
 function cycleIdleMood() {
@@ -3260,6 +3646,12 @@ ipcMain.handle('mocha:init', () => ({
     mischief: config.mischief,
     catParadeOnReply: config.gremlinCatParadeOnReply !== false,
   },
+  goose: { // GOOSE MODE: strict === true, so anything but an explicit
+    // persisted opt-in keeps chaos off.
+    enabled: config.gooseModeEnabled === true,
+    minMs: Math.max(1, Number(config.gooseMinMinutes) || 3) * 60000,
+    maxMs: Math.max(1, Number(config.gooseMaxMinutes) || 7) * 60000,
+  },
   voice: {
     enabled: config.voiceEnabled !== false,
     volume: typeof config.voiceVolume === 'number' ? config.voiceVolume : 0.8,
@@ -3276,6 +3668,8 @@ ipcMain.handle('mocha:init', () => ({
   brain: { mode: ['local','hybrid'].includes(config.brainMode) ? config.brainMode : 'cloud' },
   imageGen: imageGen.getStatus(),
   gameCommentary: gameCommentary.getState(),
+  wardrobe: { outfit: wardrobeCatalog.normalizeOutfitId(config.desktopOutfit) },
+  watchTogether: watchTogether ? watchTogether.getState() : { enabled: false },
   studioAssignments: (() => { try { return animationStudio.assignments(); } catch (_) { return {}; } })(),
   activity: {
     status: activity.status, label: activity.label,
@@ -3283,6 +3677,13 @@ ipcMain.handle('mocha:init', () => ({
     tasks: taskList(),
   },
   unreadCount: state.unreadCount || 0,
+  ideasM: { // batch M status snapshot (renderer styling lands in batch R)
+    bossHidden: bossKey.isHidden(),
+    proactive: proactive.status(),
+    deepSleep: deepSleep.status(),
+    voiceInterrupt: voiceInterrupt.status(),
+    mailSignalEnabled: config.mailSignalEnabled !== false,
+  },
   privacy: { masterPause: sensorsPaused(), dnd: dndActive, perf: perfActive },
   speechBubbleSeconds: [5,8,15,60,300,0].includes(config.speechBubbleSeconds) ? config.speechBubbleSeconds : 8,
 }));
@@ -3426,7 +3827,6 @@ ipcMain.handle('mocha:setup-status', async () => {
   await probeBridge();
   return { bridgeReady, spaceUrl: config.spaceUrl };
 });
-
 
 /* ---------- cross-scope single-instance guard (v5.5.7) ----------
  * Electron's requestSingleInstanceLock is scoped to userData. An older
@@ -3618,6 +4018,12 @@ if (!gotLock) {
       setTimeout(openHero, 900); // hero startup, skippable, then pet settles
     }
     gameCommentary.start();
+    if (watchTogether) watchTogether.start(); // v5.6: no-ops while toggle off
+    // v5.6 dream journal: generate last night's dream (first launch >= 03:00)
+    // shortly after settle, and re-check hourly in case she runs past 3am.
+    setTimeout(() => { maybeGenerateDream().catch(() => {}); }, 8000);
+    const dreamTimer = setInterval(() => { maybeGenerateDream().catch(() => {}); }, 3600000);
+    if (dreamTimer.unref) dreamTimer.unref();
     startActivityPolling();
     updateTrayBadge();
     globalShortcut.register('CommandOrControl+Shift+M', toggleBubble);
@@ -3629,6 +4035,9 @@ if (!gotLock) {
     globalShortcut.register('CommandOrControl+Shift+I', cycleIdleMood);
     globalShortcut.register('CommandOrControl+Shift+Q',
       () => setPrivacyToggle('dndEnabled', !config.dndEnabled));
+    // Idea batch M: boss key + proactive speaking cadence.
+    globalShortcut.register('Control+Alt+B', toggleBossKey);
+    proactive.start();
     startDndTick();
     evaluatePerfAndDnd(true);
     setTimeout(() => { startupHealthCheck().catch(() => {}); }, 6000);
@@ -4001,6 +4410,7 @@ async function screenAwareComment() {
         lastScreenCaptureDest = 'local Ollama vision (never leaves this PC)';
         const res = await brainLocal.visionQuip(sources[0].thumbnail.toDataURL());
         if (res.ok && res.text) {
+          lastScreenContext = res.text; // batch M 8a: feeds mocha:thought screen-context
           send('mocha:quip', '✦ local Mocha · ' + st.visionModel + ': ' + res.text);
         }
         return;
