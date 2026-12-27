@@ -65,6 +65,16 @@ const CLIPS = {
   // picked pool clip; never a resting state.
   'idle-clip': 'idle.webm',
 };
+/* v6.1.5: signature's BASE layer. The breathing loop (Coffee-approved
+ * in chat) replaces the static still as what the resting 'idle' state
+ * shows for the signature outfit — the layer that sits on stage when
+ * nothing else is playing. It is NOT an idle-pool entry: no pool
+ * membership, no rarity weight, no phone-sequence role. Idle variety
+ * clips, dances and one-shots layer over it and return to it exactly
+ * as they used to return to the still. The still remains the
+ * load-failure fallback (playState's clip error path) and keeps
+ * covering every non-signature outfit and every gated state. */
+const REST_BASE_FILE = 'idle-breathing.webm';
 // v5.3: Animation Studio assignments override built-in clips per state.
 // Values are absolute paths under %APPDATA%\MochaDesktop\animations\.
 let clipAssignments = {};
@@ -105,6 +115,7 @@ const FRAMING_DEFAULTS = {
   'milestone.webm': 'waist', 'waking.webm': 'waist',
   'dance.webm': 'full', 'dance-anim.webp': 'full',
   'dance-fluid.webm': 'full', 'idle-fluid.webm': 'full',
+  'idle-breathing.webm': 'full',
   'idle-stretch.webm': 'full', 'idle-playful.webm': 'full',
   'idle-coffee.webm': 'full', 'idle-snack.webm': 'full',
   'idle-phone-in.webm': 'full', 'idle-phone-loop.webm': 'full',
@@ -311,6 +322,10 @@ const ASSET_SCALE = {
   'espresso.webp': 1.4387, 'cold-day.webp': 1.4305,
   'hot-day.webp': 1.4373, 'rainy-day.webp': 1.4001,
   // outfit idles (target: idle-fluid maxH 0.9883)
+  // v6.1.5: the signature breathing base is the one signature asset
+  // WITH a factor — its generated framing sits at 0.9633, so it is
+  // matched to the idle reference like every other idle.
+  'idle-breathing.webm': 1.0260,
   'baby-blue-chrome-idle.webm': 1.1029, 'cold-day-idle.webm': 1.0480,
   'cozy-morning-idle.webm': 1.0473, 'espresso-idle.webm': 1.0560,
   'goth-y2k-idle.webm': 0.9945, 'lavender-mini-idle.webm': 1.0260,
@@ -896,10 +911,18 @@ function playState(state, { force = false } = {}) {
   // legacy full-body/waist-up-state rule rides along (subsumed for
   // built-ins by their tags, kept for safety).
   const assignedHere = !!clipAssignments[state];
-  const clipFile = resolveClipFile(state, assignedHere);
+  // v6.1.5: the unassigned resting 'idle' state in the signature
+  // outfit stages the breathing base loop instead of being gated to
+  // the still. A Studio assignment for 'idle' keeps winning exactly
+  // as today (assignedHere), and the framing gate stays authoritative
+  // for the base clip itself — it only ever plays where its 'full'
+  // framing fits the presentation.
+  const restBase = state === 'idle' && !assignedHere
+    && (!currentOutfit || currentOutfit === 'signature');
+  const clipFile = restBase ? REST_BASE_FILE : resolveClipFile(state, assignedHere);
   if (framingMismatch(clipFile)
       || (assignedHere && !framingOf(clipFile))
-      || (fullBodyOn && WAIST_UP_STATES.includes(state) && !assignedHere)) {
+      || (fullBodyOn && WAIST_UP_STATES.includes(state) && !assignedHere && !restBase)) {
     showStillForState(state);
     return;
   }
