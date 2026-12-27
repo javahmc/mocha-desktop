@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased — Ambient scene videos play again
+
+- **Fullscreen ambient was a frozen poster (Coffee's live video):** on any launch where the GPU wallpaper layer came up healthy, it covered the stage with the scene's still as a shader texture while boot paused every scene video — so the bedroom scene (and cheeks, pool, drive, coffee, gaming, study) never actually played their looping videos; all you saw was the poster, a slow shader drift and the GL fireflies. The cover logic is now coordinated per scene: a video-backed scene owns the stage and its video plays, and the GL layer only covers genuinely still-backed scenes (Rainy Window, Rooftop, Beach Sunset — their named videos don't ship) where the shader motion is the only life available. The Dance Room's overlay clips own the stage the same way. Trade-off to know: while a video scene is showing, the GL cursor-press warp (cheeks) and GL particles step aside — the real animation is the content.
+
 ## v6.1.0 — Grok Batch + Scale Lock + Graceful Exits
 
 - **The Grok batch joins the dance pool (the headline):** Coffee's own Grok Imagine generations are slotted as nine new signature dances (loops 2, 3, 4, 5, 8, 9, 10, his directed coffee-cut, and the micro floor loop) plus two new idles (the pre-zoom hip-sway and the micro-sway). The floor loop is a rare dance AND a very-rare idle. Loop-11 stays out — rejected and scrapped. Every clip was keyed from its black background with the border-connected keyer, built as intro + boomerang-groove pairs, and — per Coffee's explicit demand — every single produced WebM was verified BY DECODING its alpha plane: 29/29 files show real transparency (46–65% transparent at sampled frames). No black boxes, ever again. They ship in a new patch-pack overlay that the asset fetcher layers last.

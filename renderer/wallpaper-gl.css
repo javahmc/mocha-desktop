@@ -28,6 +28,11 @@
 }
 /* First texture uploaded: fade in over the fallback art. */
 .mwgl-canvas.mwgl-on { opacity: 1; }
+/* v6.1.0: when the DOM scene owns the stage (a video-backed scene —
+   see applyGlCover in ambient.js), the GL canvas must never cover
+   it: the scene's real looping video is the content, the GL still
+   texture is only the poster. */
+#stage.gl-dom .mwgl-canvas { opacity: 0 !important; transition: opacity .6s ease; }
 /* WebGL failed / context lost: vanish instantly, fallback shows. */
 .mwgl-canvas.mwgl-failed { opacity: 0 !important; transition: none; }
 

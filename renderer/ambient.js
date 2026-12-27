@@ -161,8 +161,19 @@ function sceneMedia(scene) {
     vid.autoplay = true; vid.loop = true; vid.muted = true;
     vid.playsInline = true;
     vid.style.cssText = 'position:absolute;inset:0;opacity:0;transition:opacity 1.8s ease';
-    vid.addEventListener('canplay', () => { vid.style.opacity = '1'; img.style.visibility = 'hidden'; });
-    vid.addEventListener('error', () => vid.remove());
+    vid.addEventListener('canplay', () => {
+      vid.style.opacity = '1'; img.style.visibility = 'hidden';
+      // v6.1.0: this scene is genuinely video-backed — the DOM
+      // video owns the stage (see applyGlCover).
+      if (scene._videoOk !== true) { scene._videoOk = true; applyGlCover(); }
+    });
+    vid.addEventListener('error', () => {
+      // Named but not shipped (rain/rooftop/beach) or undecodable:
+      // the scene is still-backed, so the GL layer may cover it.
+      scene._videoOk = false;
+      vid.remove();
+      applyGlCover();
+    });
     // Playback watchdog: loop attr alone is not enough — if the video
     // ends or stalls while its layer is visible, restart it.
     vid.addEventListener('ended', () => {
@@ -194,6 +205,63 @@ function resolveDanceRoomArt() {
   probe.src = sceneSrc(scene.filePref);
 }
 
+/* ---------- v6.1.0 GL cover coordinator ----------
+ * THE BUG (Coffee's live video): with the GPU wallpaper layer
+ * healthy, the bedroom scene rendered as a frozen still with only
+ * the GL fireflies flickering. Cause: boot paused every layer video
+ * the moment GL engaged, and the GL canvas (z-index above the
+ * layers) textured the scene's POSTER still — so the scenes' real
+ * looping videos never played on any healthy-GL launch, ever.
+ * The rule now: a scene with real DOM motion owns the stage. That
+ * is every scene whose named video actually loads (cheeks, bedroom,
+ * pool, drive, coffee, gaming, study) plus the Dance Room (overlay
+ * clips). GL only covers genuinely still-backed scenes (rain,
+ * rooftop, beach — their named mp4s don't ship, the video element
+ * errors out) where its shader motion is the only life available.
+ * A scene whose video hasn't resolved yet gets the benefit of the
+ * doubt (treated as motion); the video's own canplay/error handlers
+ * in sceneMedia settle it and re-run this coordinator. */
+function sceneDomMotion(scene) {
+  if (!scene) return false;
+  if (scene.id === 'danceroom') return true;
+  if (scene._videoOk === true) return true;
+  if (scene.video && scene._videoOk !== false) return true; // pending
+  return false;
+}
+function glCoverWanted() {
+  if (!prefs.wallpaperGl || !window.MochaWallpaperGL) return false;
+  const gl = window.MochaWallpaperGL;
+  if (!gl.getState) return false;
+  const st = gl.getState();
+  if (!st || st.failed || !st.inited) return false;
+  return !sceneDomMotion(SCENES[currentIdx]);
+}
+function applyGlCover() {
+  const stage = $('stage');
+  if (!stage) return;
+  const gl = window.MochaWallpaperGL;
+  const cover = glCoverWanted();
+  stage.classList.toggle('mwgl-active', cover);
+  stage.classList.toggle('gl-dom', !cover);
+  if (gl && gl.setEnabled && gl.getState) {
+    const st = gl.getState();
+    if (st && st.inited && !st.failed) {
+      try { gl.setEnabled(cover); } catch (_) {}
+    }
+  }
+  // DOM videos: the visible layer's play when the DOM owns the
+  // stage; everything else pauses (hidden layers, covered stage).
+  document.querySelectorAll('.layer video').forEach((v) => {
+    const layer = v.closest ? v.closest('.layer') : null;
+    const visible = !!(layer && layer.classList.contains('visible'));
+    if (!cover && visible) {
+      if (v.paused) { const pr = v.play(); if (pr && pr.catch) pr.catch(() => {}); }
+    } else {
+      v.pause();
+    }
+  });
+}
+
 function showScene(idx, announce = true) {
   currentIdx = ((idx % SCENES.length) + SCENES.length) % SCENES.length;
   const scene = SCENES[currentIdx];
@@ -218,18 +286,10 @@ function showScene(idx, announce = true) {
   }
   savePrefs();
   if (window.MochaWallpaperGL) MochaWallpaperGL.setScene(scene.id);
-  // Scene cycling must (re)start the incoming scene's video. Previously
-  // wallpaperGl paused ALL videos incl. the new scene, so a scene played
-  // once and came back as a poster/still after cycling away and back.
-  const glActive = document.querySelector('#stage.mwgl-active');
-  document.querySelectorAll('.layer video').forEach((v) => {
-    const inNext = next.contains(v);
-    if (inNext && !glActive) {
-      if (v.paused) { const pr = v.play(); if (pr && pr.catch) pr.catch(() => {}); }
-    } else if (!inNext) {
-      v.pause();
-    }
-  });
+  // v6.1.0: the cover coordinator owns the video play/pause pass —
+  // the incoming scene's video plays unless the GL layer is
+  // legitimately covering a still-backed scene (see applyGlCover).
+  applyGlCover();
   if (prefs.audio) startAudio();
 }
 
@@ -755,14 +815,17 @@ async function boot() {
       parallax: prefs.parallax,
       onFallback: (reason) => {
         console.warn('[wallpaper-gl] fallback:', reason);
-        document.querySelectorAll('.layer video')
-          .forEach((v) => { const pr = v.play(); if (pr && pr.catch) pr.catch(() => {}); });
+        // v6.1.0: GL is failed now, so the coordinator uncovers and
+        // plays the visible layer's video.
+        applyGlCover();
         flashHint('GPU wallpaper unavailable — classic ambient');
       },
     });
     if (!st.failed) {
-      $('stage').classList.add('mwgl-active');
-      document.querySelectorAll('.layer video').forEach((v) => v.pause());
+      // v6.1.0: do NOT blanket-pause the scene videos here — the
+      // cover coordinator decides per scene (video-backed scenes
+      // keep their video and GL stays out of the way).
+      applyGlCover();
     }
   }
   if (window.MochaFace) {
@@ -789,11 +852,10 @@ async function boot() {
         gl.setParticles(prefs.particles); // particles state consistent per launch
       }
     }
-    if (!stage.classList.contains('mwgl-active')) {
-      document.querySelectorAll('.layer.visible video').forEach((v) => {
-        if (v.paused) { const pr = v.play(); if (pr && pr.catch) pr.catch(() => {}); }
-      });
-    }
+    // v6.1.0: settle the final cover state (post-watchdog) through
+    // the coordinator — it plays the visible layer's videos whenever
+    // the DOM owns the stage.
+    applyGlCover();
   }, 900);
   if (prefs.behindIcons) document.body.classList.add('mwgl-behind-icons');
   if (window.mocha && window.mocha.on) {
