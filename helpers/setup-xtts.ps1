@@ -90,8 +90,14 @@ try {
   if ($LASTEXITCODE -ne 0) { throw "PyTorch install failed (exit $LASTEXITCODE)" }
 
   # ---- 4. Coqui TTS (XTTS-v2) -----------------------------------------
+  # TTS 0.22.0 setup.py imports numpy at build time; build isolation env
+  # lacks it -> ModuleNotFoundError. Preinstall numpy+build tools, then
+  # install with --no-build-isolation so setup.py sees them.
+  Report 65 'Installing numpy + build tools…'
+  & $pythonExe -m pip install 'numpy==1.26.4' setuptools wheel --quiet
+  if ($LASTEXITCODE -ne 0) { throw "numpy/build-tools install failed (exit $LASTEXITCODE)" }
   Report 70 'Installing Coqui TTS (XTTS-v2)…'
-  & $pythonExe -m pip install 'TTS==0.22.0' --quiet
+  & $pythonExe -m pip install 'TTS==0.22.0' --no-build-isolation --quiet
   if ($LASTEXITCODE -ne 0) { throw "Coqui TTS install failed (exit $LASTEXITCODE)" }
 
   # ---- 5. Verify --------------------------------------------------------
