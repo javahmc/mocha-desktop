@@ -35,41 +35,83 @@ const path = require('path');
 const crypto = require('crypto');
 const https = require('https');
 const { pathToFileURL } = require('url');
-// v5.5: pin userData so version swaps / portable-vs-installer never move
-// models+config to a different %APPDATA% folder (root cause of re-downloads).
+// v5.5.15: ONE canonical userData scope — %APPDATA%\MochaDesktop.
+// Root cause of the whole XTTS/profile curse, proven live 2026-12-27:
+// two scopes existed — MochaDesktop (TTS installed, voice profile) and
+// the legacy mocha-desktop (no TTS, no profiles) — and the running
+// instance read the legacy one, so every fix "didn't change anything".
+// The pin forces the canonical scope for every build flavour
+// (installed / portable / dev), and migrateLegacyUserData() merges the
+// legacy scope into it so no install ever splits again.
 try {
-  if (process.platform === 'win32' && process.env.APPDATA) {
-    app.setPath('userData', path.join(process.env.APPDATA, 'MochaDesktop'));
+  if (process.platform === 'win32') {
+    const appDataBase = (app.getPath && app.getPath('appData')) || process.env.APPDATA;
+    if (appDataBase) {
+      const canonical = path.join(appDataBase, 'MochaDesktop');
+      app.setPath('userData', canonical);
+      const got = app.getPath('userData');
+      if (path.resolve(got) !== path.resolve(canonical)) {
+        console.error('[mocha] userData pin mismatch: got ' + got
+          + ', wanted ' + canonical);
+      }
+    }
   }
-} catch (_) {}
+} catch (err) {
+  console.error('[mocha] userData pin failed:', err && err.message);
+}
+// Pure cache folders are never worth merging (large, rebuildable, and
+// the canonical scope's own copies win by existing first).
+const SCOPE_MERGE_SKIP = new Set(['GPUCache', 'Code Cache', 'CachedData',
+  'DawnGraphiteCache', 'DawnWebGPUCache', 'blob_storage', 'Crashpad']);
+function mergeScopeDir(fromDir, toDir) {
+  // Per-file gap-fill merge: copy anything the canonical scope lacks,
+  // never overwrite a canonical file. The pre-v5.5.15 migration checked
+  // per top-level folder (one existing empty folder blocked a whole
+  // subtree) and its item list never included voice-lab/ — which is
+  // exactly where the profiles live, so they never merged.
+  let entries = [];
+  try { entries = fs.readdirSync(fromDir, { withFileTypes: true }); } catch (_) { return; }
+  for (const e of entries) {
+    if (SCOPE_MERGE_SKIP.has(e.name)) continue;
+    const from = path.join(fromDir, e.name);
+    const to = path.join(toDir, e.name);
+    if (e.isDirectory()) mergeScopeDir(from, to);
+    else if (e.isFile() && !fs.existsSync(to)) {
+      try {
+        fs.mkdirSync(toDir, { recursive: true });
+        fs.copyFileSync(from, to);
+      } catch (_) { /* best-effort per file */ }
+    }
+  }
+}
 function migrateLegacyUserData() {
   try {
-    if (process.platform !== 'win32' || !process.env.APPDATA) return;
+    if (process.platform !== 'win32') return;
+    const appDataBase = (app.getPath && app.getPath('appData')) || process.env.APPDATA;
+    if (!appDataBase) return;
     const target = userDataDir();
     for (const legacyName of ['mocha-desktop', 'Mocha Desktop', 'mochadesktop']) {
-      const legacy = path.join(process.env.APPDATA, legacyName);
-      if (legacy === target || !fs.existsSync(legacy)) continue;
-      for (const item of ['models', 'voice-profiles', 'animations',
-        'config.json', 'state.json', 'pending.json']) {
-        const from = path.join(legacy, item);
-        const to = path.join(target, item);
-        if (fs.existsSync(from) && !fs.existsSync(to)) {
-          fs.mkdirSync(target, { recursive: true });
-          fs.cpSync(from, to, { recursive: true });
-        }
-      }
-      // Merge: installed build may have created a fresh empty config before
-      // migration ran — never lose bridge spaceUrl/session config.
+      const legacy = path.join(appDataBase, legacyName);
+      if (path.resolve(legacy) === path.resolve(target) || !fs.existsSync(legacy)) continue;
+      mergeScopeDir(legacy, target);
+      // Config key merge: never lose identity/bridge keys the canonical
+      // config lacks — a fresh scope's empty config must not orphan the
+      // bridge URL or the active voice profile id.
       const legacyCfg = path.join(legacy, 'config.json');
       const targetCfg = path.join(target, 'config.json');
       if (fs.existsSync(legacyCfg) && fs.existsSync(targetCfg)) {
-        const oldC = JSON.parse(fs.readFileSync(legacyCfg, 'utf8'));
-        const newC = JSON.parse(fs.readFileSync(targetCfg, 'utf8'));
-        let changed = false;
-        for (const k of ['spaceUrl','bridgeUrl','bridgeToken']) {
-          if (!newC[k] && oldC[k]) { newC[k] = oldC[k]; changed = true; }
-        }
-        if (changed) fs.writeFileSync(targetCfg, JSON.stringify(newC, null, 2));
+        try {
+          const oldC = JSON.parse(fs.readFileSync(legacyCfg, 'utf8'));
+          const newC = JSON.parse(fs.readFileSync(targetCfg, 'utf8'));
+          let changed = false;
+          for (const k of ['spaceUrl', 'bridgeUrl', 'bridgeToken',
+            'voiceLabActiveProfileId', 'voiceLabEnabled']) {
+            if ((newC[k] === undefined || newC[k] === '' || newC[k] === null) && oldC[k]) {
+              newC[k] = oldC[k]; changed = true;
+            }
+          }
+          if (changed) fs.writeFileSync(targetCfg, JSON.stringify(newC, null, 2));
+        } catch (_) { /* unparsable legacy config: gap-fill already ran */ }
       }
     }
   } catch (_) { /* migration is best-effort, never blocks launch */ }

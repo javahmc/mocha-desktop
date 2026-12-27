@@ -206,4 +206,18 @@ ok(/skipChance = \{ calm: 0\.08, normal: 0\.22, feral: 0\.45 \}/.test(main),
   'skip pick weighted by mischief tier (rarer than walk)');
 ok(/#stage\.flipped #skip-cycle/.test(styles), 'skip mirrors when walking left');
 
+/* ---------------- userData scope pin + merge (static) ---------------- */
+console.log('userData scope (static)');
+ok(/app\.setPath\('userData', canonical\)/.test(main), 'userData pinned to canonical scope');
+ok(/path\.join\(appDataBase, 'MochaDesktop'\)/.test(main), 'canonical scope is MochaDesktop');
+ok(/userData pin mismatch/.test(main), 'pin readback is verified and logged');
+ok(/function mergeScopeDir/.test(main) && /mergeScopeDir\(legacy, target\)/.test(main),
+  'legacy scope merged into canonical');
+ok(/else if \(e\.isFile\(\) && !fs\.existsSync\(to\)\)/.test(main),
+  'merge is per-file gap-fill (never overwrites canonical)');
+ok(!/'voice-profiles', 'animations'/.test(main), 'old per-folder item list gone');
+ok(/'voiceLabActiveProfileId'/.test(main.slice(main.indexOf('function migrateLegacyUserData'))),
+  'config merge adopts the active voice profile id');
+ok(/SCOPE_MERGE_SKIP/.test(main), 'pure cache folders excluded from merge');
+
 console.log('\nidle-anim: ' + passed + ' checks passed');
