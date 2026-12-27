@@ -475,6 +475,9 @@ function createVoiceLab(opts) {
     return {
       ok: true,
       enabled: cfg('voiceLabEnabled', true) !== false,
+      // v5.5.22: the one voice volume (config.voiceVolume) — the Voice
+      // Lab slider reads it from here and writes it via set-volume IPC.
+      volume: cfg('voiceVolume', 0.5),
       xttsInstalled: effectiveInstalled(),
       xttsProbed: xttsProbe,
       xttsProbeError: xttsProbeError || undefined,
@@ -910,6 +913,15 @@ function createVoiceLab(opts) {
   function registerIpc(ipcMain, hooks) {
     const h = hooks || {};
     ipcMain.handle('mocha:voice-lab-status', () => status());
+    // v5.5.22: Voice Lab volume slider. One config drives every voice
+    // path; main's hook pushes it live to the pet renderer.
+    ipcMain.handle('mocha:voice-lab-set-volume', (_e, payload) => {
+      const v = Math.min(1, Math.max(0, Number(payload && payload.volume)));
+      if (!Number.isFinite(v)) return { ok: false, error: 'bad volume' };
+      setConfig({ voiceVolume: v });
+      if (h.onVolumeChanged) h.onVolumeChanged(v);
+      return { ok: true, volume: v, status: status() };
+    });
     ipcMain.handle('mocha:voice-lab-probe', async () => {
       await probeXtts(true);
       if (h.onStatusChanged) h.onStatusChanged();

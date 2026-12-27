@@ -2,18 +2,28 @@
 /* Mocha Desktop renderer — animation states, bubble, quips, drag. */
 
 const CLIPS = {
-  idle: 'idle.webm',
+  // v5.5.23: base idle is the video-generated calm living idle
+  // (idle-fluid.webm, alpha-keyed). The legacy idle.webm remains the
+  // sleepy default below.
+  idle: 'idle-fluid.webm',
   working: 'working.webm',
   making: 'making.webm',
   milestone: 'milestone.webm',
-  // v5.5.19: dance v3 — full redraw from the canonical reference as a
-  // 12-keyframe animated WebP (12fps sprite loop). The old dance.webm
-  // was washed-out/ghostly at the source and is retired for pet dance
-  // states; WebP because this machine's ffmpeg drops WebM alpha.
-  dancing: 'dance-anim.webp', // mid-tier (90-125 BPM) dedicated dance
-  'dance-slow': 'dance-anim.webp', // <90 sway/groove: CSS variant until Studio render assigned
-  'dance-mid': 'dance-anim.webp',  // 90-125 bounce: v3 sprite loop
-  'dance-fast': 'dance-anim.webp', // >125 hype/jump: CSS variant until Studio render assigned
+  // v5.5.22: the dance is the Coffee-approved fluid VIDEO (real motion,
+  // keyed alpha WebM, ends on its start pose so the native loop is
+  // seamless through the dual-video machinery). The v5.5.19 sprite
+  // dance (dance-anim.webp) is retired — Coffee: "not it".
+  dancing: 'dance-fluid.webm', // mid-tier (90-125 BPM) dedicated dance
+  'dance-slow': 'dance-fluid.webm', // <90 sway/groove: CSS variant until Studio render assigned
+  'dance-mid': 'dance-fluid.webm',  // 90-125 bounce: fluid video dance
+  'dance-fast': 'dance-fluid.webm', // >125 hype/jump: CSS variant until Studio render assigned
+  // v5.5.22 phone check (30-min long idle): intro (pocket → phone up),
+  // seamless reading loop, put-away outro, then the welcome-back
+  // stretch. Driven by the phone sequence machine below.
+  'phone-in': 'idle-phone-in.webm',
+  'phone-loop': 'idle-phone-loop.webm',
+  'phone-out': 'idle-phone-out.webm',
+  'welcome-back': 'idle-stretch.webm',
   waking: 'waking.webm',
   // v5.3 Animation Studio assignable states (defaults until a render is assigned)
   sleepy: 'idle.webm',
@@ -35,8 +45,252 @@ function applyClipAssignments(assignments) {
   }
   // v5.5.11: idle-tier assignments join the idle pool (see idle engine).
   if (typeof rebuildIdlePool === 'function') rebuildIdlePool();
+  // v5.5.22: classify the framing of every assigned file (async) — an
+  // unclassified assignment is gated to the still until its tag lands.
+  for (const entry of Object.values(assignments)) {
+    const file = typeof entry === 'string' ? entry : entry && (entry.file || entry.path);
+    if (file) queueFramingClassification(file);
+  }
   // If the visible state just got a new clip, swap to it live.
   if (assignments[currentState]) playState(currentState, { force: true });
+}
+
+/* ================= v5.5.22 asset framing (full-body vs waist-up) =====
+ * Coffee's live complaint: in full-body mode some states cut to waist-up
+ * clips — jarring framing jumps. Every animation asset now carries a
+ * framing tag: 'full' (legs/feet visible, figure spans the frame) or
+ * 'waist' (figure cut at the bottom edge). Playback is gated: a clip
+ * only plays when its framing matches the presentation mode
+ * (fullBodyOn ? 'full' : 'waist'); a state with no matching asset
+ * falls back to the still instead of a mismatched clip.
+ *
+ * Tags ship as verified defaults for built-ins; a canvas classifier
+ * (same math as the offline audit) verifies built-ins at runtime and
+ * classifies Studio-assigned files, whose tags persist via main
+ * (state.assetFraming → diagnostic bundle). */
+const FRAMING_DEFAULTS = {
+  'idle.webm': 'waist', 'working.webm': 'waist', 'making.webm': 'waist',
+  'milestone.webm': 'waist', 'waking.webm': 'waist',
+  'dance.webm': 'full', 'dance-anim.webp': 'full',
+  'dance-fluid.webm': 'full', 'idle-fluid.webm': 'full',
+  'idle-stretch.webm': 'full', 'idle-playful.webm': 'full',
+  'idle-coffee.webm': 'full', 'idle-snack.webm': 'full',
+  'idle-phone-in.webm': 'full', 'idle-phone-loop.webm': 'full',
+  'idle-phone-out.webm': 'full', 'walk-anim.webp': 'full',
+  'walk-video.webm': 'full', 'skip-anim.webp': 'full',
+  'mocha-still.webp': 'full',
+  // v5.5.23 outfit clips (all full-body video-generated): keyed by
+  // basename — framingOf() falls back to the basename automatically.
+  'pink-satin-dance.webm': 'full', 'pink-satin-idle.webm': 'full',
+  'y2k-baddie-dance.webm': 'full', 'y2k-baddie-idle.webm': 'full',
+  'lavender-mini-dance.webm': 'full', 'lavender-mini-idle.webm': 'full',
+  'baby-blue-chrome-dance.webm': 'full', 'baby-blue-chrome-idle.webm': 'full',
+  'goth-y2k-dance.webm': 'full', 'goth-y2k-idle.webm': 'full',
+};
+
+/* ================= v5.5.23 loop regions (Coffee's rule) =====
+ * EVERY looping clip gets loop-point treatment — no visible
+ * reset/settle beat at any seam, ever.
+ * - Dances: the source clips settle back to the hands-on-hips pose at
+ *   the end, so a full-file loop reads as dance → statue → dance.
+ *   Instead: intro (pose → groove) plays ONCE, then only the groove
+ *   region loops, crossfading (0.35s) between two phase-matched
+ *   mid-motion points measured off the source renders. If the twin
+ *   element can't be readied in time, the fallback is a hard seek
+ *   (boomerang-style cut at the matched point).
+ * - Walk cycle: region-only (the phase-matched stride cycle).
+ * - Every other looping clip: full-file loop with a seam crossfade —
+ *   the last SEAM_XFADE_SEC crossfades into the first frames on the
+ *   twin element, so any residual reset beat is dissolved.
+ * Loop points below are seconds into the KEYED WebM (identical timing
+ * to the source MP4s; measured 2026-12-27, motion/phase analysis in
+ * the v5.5.23 build notes). */
+const LOOP_REGIONS = {
+  // Tightened per Coffee's demo calibration (2026-12-27): ONE clear
+  // repeating move — the fist-at-waist bounce → arm-up groove →
+  // sweep back down to the same bounce (poses at 1.83s and 3.17s
+  // verified near-identical on a frame strip).
+  'dance-fluid.webm': { start: 1.83, end: 3.17 },
+  'pink-satin-dance.webm': { start: 0.83, end: 3.33 },
+  'y2k-baddie-dance.webm': { start: 0.67, end: 4.50 },
+  'lavender-mini-dance.webm': { start: 1.54, end: 4.62 },
+  'baby-blue-chrome-dance.webm': { start: 1.71, end: 4.58 },
+  'goth-y2k-dance.webm': { start: 1.17, end: 4.25 },
+};
+const LOOP_XFADE_SEC = 0.35;
+const SEAM_XFADE_SEC = 0.35;
+/* The walk video lives on its own element (not the dual-video stage),
+ * so its region is applied there: REGION_ONLY walks loop [start, end]
+ * from the first play — no intro. */
+const WALK_REGION = { start: 1.17, end: 3.17 };
+let assetFraming = { ...FRAMING_DEFAULTS };
+let framingReportTimer = null;
+function framingKey(file) { return String(file || '').split(/[\\/]/).pop(); }
+function framingOf(file) {
+  if (!file) return null;
+  if (assetFraming[file]) return assetFraming[file];
+  return assetFraming[framingKey(file)] || null;
+}
+function presentationFraming() { return fullBodyOn ? 'full' : 'waist'; }
+function framingMismatch(file) {
+  const f = framingOf(file);
+  return !!f && f !== presentationFraming();
+}
+function reportFraming() {
+  clearTimeout(framingReportTimer);
+  framingReportTimer = setTimeout(() => {
+    if (window.mocha && window.mocha.assetFraming) {
+      try { window.mocha.assetFraming({ ...assetFraming }); } catch (_) {}
+    }
+  }, 400);
+}
+function setFraming(file, tag) {
+  if (!file || (tag !== 'full' && tag !== 'waist')) return;
+  const before = framingOf(file);
+  assetFraming[file] = tag;
+  assetFraming[framingKey(file)] = assetFraming[framingKey(file)] || tag;
+  if (before !== tag) {
+    reportFraming();
+    // A corrected tag can change what the current state may play.
+    if (CLIPS[currentState] && framingKey(CLIPS[currentState]) === framingKey(file)) {
+      playState(currentState, { force: true });
+    }
+    if (typeof rebuildIdlePool === 'function') rebuildIdlePool();
+  }
+}
+/* Silhouette metrics over one drawn frame (canvas ImageData). Alpha
+ * decides when the frame has real alpha variance; otherwise the
+ * silhouette is color distance from the corner-sampled background
+ * (green-screen clips, unkeyed renders). Same math as the offline
+ * audit that verified the shipped defaults. */
+function framingMetrics(data, w, h) {
+  const counts = new Float32Array(h);
+  let alphaMin = 255;
+  for (let i = 3; i < data.length; i += 4) if (data[i] < alphaMin) alphaMin = data[i];
+  const useAlpha = alphaMin < 250;
+  let bg = null;
+  if (!useAlpha) {
+    const cs = [[2, 2], [w - 3, 2], [2, h - 3], [w - 3, h - 3]];
+    bg = [0, 0, 0];
+    for (const [cx, cy] of cs) {
+      const j = (cy * w + cx) * 4;
+      bg[0] += data[j] / 4; bg[1] += data[j + 1] / 4; bg[2] += data[j + 2] / 4;
+    }
+  }
+  for (let y = 0; y < h; y++) {
+    let c = 0;
+    const row = y * w * 4;
+    for (let x = 0; x < w; x++) {
+      const j = row + x * 4;
+      if (useAlpha) { if (data[j + 3] > 96) c++; }
+      else {
+        const dr = data[j] - bg[0], dg = data[j + 1] - bg[1], db = data[j + 2] - bg[2];
+        if (dr * dr + dg * dg + db * db > 1296) c++;
+      }
+    }
+    counts[y] = c;
+  }
+  const minCount = Math.max(4, 0.008 * w);
+  let top = -1, bottom = -1;
+  for (let y = 0; y < h; y++) if (counts[y] >= minCount) { if (top < 0) top = y; bottom = y; }
+  if (top < 0 || bottom - top < 5) return null;
+  const span = bottom - top + 1;
+  const band = (r0, r1) => {
+    const lo = top + Math.floor(span * r0), hi = Math.max(lo + 1, top + Math.floor(span * r1));
+    let s = 0; for (let y = lo; y < hi && y < h; y++) s += counts[y] / w;
+    return s / (hi - lo);
+  };
+  let bb = 0; const bbLo = Math.max(top, bottom - Math.floor(span * 0.04));
+  for (let y = bbLo; y <= bottom; y++) bb += counts[y] / w;
+  bb /= (bottom - bbLo + 1);
+  return {
+    heightFrac: span / h, bottomGap: (h - 1 - bottom) / h,
+    torsoBand: band(0.22, 0.42), legBand: band(0.60, 0.82), bottomBand: bb,
+  };
+}
+function framingVerdict(m) {
+  if (!m) return null;
+  const legRatio = m.torsoBand > 0 ? m.legBand / m.torsoBand : 1;
+  return (m.heightFrac >= 0.70 && m.bottomGap <= 0.08
+    && (m.bottomBand <= 0.36 || legRatio <= 0.82)) ? 'full' : 'waist';
+}
+const framingClassified = new Set();
+const framingQueue = [];
+let framingBusy = false;
+function queueFramingClassification(file) {
+  if (!file || framingClassified.has(file) || framingQueue.includes(file)) return;
+  framingQueue.push(file);
+  pumpFramingQueue();
+}
+function pumpFramingQueue() {
+  if (framingBusy) return;
+  const file = framingQueue.shift();
+  if (!file) return;
+  framingBusy = true;
+  classifyAssetFraming(file)
+    .catch(() => null)
+    .then((tag) => {
+      framingClassified.add(file);
+      if (tag) setFraming(file, tag);
+      framingBusy = false;
+      setTimeout(pumpFramingQueue, 120);
+    });
+}
+function classifyAssetFraming(file) {
+  return new Promise((resolve) => {
+    const url = assetUrl(file);
+    const isVideo = /\.(webm|mp4|mov)$/i.test(file);
+    const canvas = document.createElement('canvas');
+    const finish = (tag) => resolve(tag);
+    const analyze = (src, w, h) => {
+      if (!w || !h) return null;
+      const scale = Math.min(1, 360 / w);
+      canvas.width = Math.max(2, Math.round(w * scale));
+      canvas.height = Math.max(2, Math.round(h * scale));
+      const ctx = canvas.getContext('2d', { willReadFrequently: true });
+      try {
+        ctx.drawImage(src, 0, 0, canvas.width, canvas.height);
+        const img = ctx.getImageData(0, 0, canvas.width, canvas.height);
+        return framingVerdict(framingMetrics(img.data, canvas.width, canvas.height));
+      } catch (_) { return null; } // tainted canvas / decode quirk: keep defaults
+    };
+    if (!isVideo) {
+      const img = new Image();
+      img.onload = () => finish(analyze(img, img.naturalWidth, img.naturalHeight));
+      img.onerror = () => finish(null);
+      img.src = url;
+      return;
+    }
+    const v = document.createElement('video');
+    v.muted = true; v.playsInline = true; v.preload = 'auto';
+    const verdicts = [];
+    const fracs = [0.25, 0.5, 0.75];
+    let done = false;
+    const wrap = (tag) => { if (!done) { done = true; try { v.removeAttribute('src'); v.load(); } catch (_) {} finish(tag); } };
+    const timer = setTimeout(() => wrap(null), 12000);
+    v.addEventListener('loadedmetadata', () => {
+      let i = 0;
+      const step = () => {
+        if (done) return;
+        if (i >= fracs.length) {
+          clearTimeout(timer);
+          const fulls = verdicts.filter((x) => x === 'full').length;
+          wrap(verdicts.length ? (fulls * 2 >= verdicts.length ? 'full' : 'waist') : null);
+          return;
+        }
+        try { v.currentTime = Math.max(0, (v.duration || 1) * fracs[i]); }
+        catch (_) { clearTimeout(timer); wrap(null); }
+      };
+      v.addEventListener('seeked', () => {
+        const tag = analyze(v, v.videoWidth, v.videoHeight);
+        if (tag) verdicts.push(tag);
+        i++; step();
+      });
+      step();
+    });
+    v.addEventListener('error', () => { clearTimeout(timer); wrap(null); });
+    v.src = url;
+  });
 }
 
 const QUIPS = [
@@ -74,6 +328,7 @@ const promptEl = $('prompt');
 const sendBtn = $('send');
 const stillEl = $('still');
 const walkEl = $('walk-cycle');
+const walkVid = $('walk-cycle-video');
 const skipEl = $('skip-cycle');
 const danceImg = $('dance-cycle');
 const zzzEl = $('zzz');
@@ -177,6 +432,14 @@ document.addEventListener('DOMContentLoaded', () => {
 if (window.mocha && window.mocha.on) {
   window.mocha.on('mocha:speech-duration', (sec) => { speechSeconds = Number(sec) || 0; });
   window.mocha.on('mocha:privacy', (p) => { if (p) speechDnd = !!p.dnd; if (p && typeof p.deepSleep === 'boolean') idleAnim.deepSleep = p.deepSleep; if (speechDnd) { speechQueue.length = 0; dismissSpeech(); } });
+  // v5.5.22: deep sleep (3h) supersedes the phone state — cancel the
+  // sequence silently; the deep-sleep wake path has its own stretch.
+  window.mocha.on('mocha:privacy', (p) => {
+    if (p && p.deepSleep === true && phone.phase) {
+      phone.active = false; phone.phase = null;
+      cancelOneShot(); clearInterval(phone.enterTimer);
+    }
+  });
 }
 
 /* v5: Piper local voice when ready, speechSynthesis otherwise. */
@@ -212,6 +475,11 @@ const RESUME_DELAY_MS = 3500;
 function underlyingState() {
   if (pendingCount > 0) return 'working';
   if (musicDancing || forcedDance) return danceState();
+  // v5.5.22: the phone sequence owns the resting state while it runs
+  // (dance/prompt still win — she puts the phone down for those).
+  if (phone.phase) {
+    return phone.phase === 'wb' ? 'welcome-back' : 'phone-' + phone.phase;
+  }
   const map = typeof ACTIVITY_ANIM !== 'undefined' ? ACTIVITY_ANIM : null;
   const base = map && map[activityStatus] && map[activityStatus] !== 'milestone'
     ? map[activityStatus] : 'idle';
@@ -236,6 +504,36 @@ function scheduleResume(delayMs) {
  *  - Full-body OFF = waist-up presentation (perch stage, clips cropped
  *    waist-up, still cropped waist-up). No legs layer either. */
 const WAIST_UP_STATES = ['idle', 'working', 'making', 'milestone', 'waking', 'sleepy', 'drag'];
+/* The still covers a state: genuine full-body presentation for states
+ * that only exist as waist-up clips, and (v5.5.22) ANY state whose clip
+ * framing mismatches the presentation mode. No composite, no seam. */
+function showStillForState(state) {
+  videos.forEach((v) => { v.classList.remove('active'); v.pause(); });
+  danceImg.classList.remove('active');
+  $('stage').classList.remove('clip-blend-screen');
+  stillEl.style.opacity = '1';
+  updateBubbleAnchor();
+  const conf0 = $('dance-confetti');
+  if (conf0) conf0.hidden = state !== 'milestone';
+  stateDot.className = state === 'working' || state === 'making'
+    ? 'working'
+    : state === 'milestone' ? 'milestone' : '';
+  stateDot.title = state;
+}
+/* v5.5.23: the currently worn outfit (set by mocha:outfit). While a
+ * non-signature outfit is worn, its own dance/idle clips (shipped as
+ * assets/outfits/<id>-dance.webm / <id>-idle.webm) take over the dance
+ * states and join the idle pool. Studio assignments still win — they
+ * mutate CLIPS directly in applyClipAssignments. */
+let currentOutfit = 'signature';
+function resolveClipFile(state, assignedHere) {
+  if (!assignedHere && currentOutfit && currentOutfit !== 'signature'
+      && state.startsWith('dance')) {
+    return 'outfits/' + currentOutfit + '-dance.webm';
+  }
+  return CLIPS[state];
+}
+
 function playState(state, { force = false } = {}) {
   if (!CLIPS[state]) return;
   if (state === currentState && !force
@@ -247,19 +545,17 @@ function playState(state, { force = false } = {}) {
   const isDance = state.startsWith('dance');
   $('stage').classList.toggle('full-body', fullBodyOn);
   $('stage').classList.toggle('dance-full', isDance);
-  if (fullBodyOn && WAIST_UP_STATES.includes(state) && !clipAssignments[state]) {
-    // Genuine full-body mode: the full-body still IS standard Mocha for
-    // states that only exist as waist-up clips. No composite, no seam.
-    videos.forEach((v) => { v.classList.remove('active'); v.pause(); });
-    danceImg.classList.remove('active');
-    stillEl.style.opacity = '1';
-    updateBubbleAnchor();
-    const conf0 = $('dance-confetti');
-    if (conf0) conf0.hidden = state !== 'milestone';
-    stateDot.className = state === 'working' || state === 'making'
-      ? 'working'
-      : state === 'milestone' ? 'milestone' : '';
-    stateDot.title = state;
+  // v5.5.22 framing gate: a clip whose framing doesn't match the
+  // presentation mode NEVER plays — no mid-mode framing jumps. An
+  // unclassified Studio assignment is gated until its tag lands. The
+  // legacy full-body/waist-up-state rule rides along (subsumed for
+  // built-ins by their tags, kept for safety).
+  const assignedHere = !!clipAssignments[state];
+  const clipFile = resolveClipFile(state, assignedHere);
+  if (framingMismatch(clipFile)
+      || (assignedHere && !framingOf(clipFile))
+      || (fullBodyOn && WAIST_UP_STATES.includes(state) && !assignedHere)) {
+    showStillForState(state);
     return;
   }
   const conf = $('dance-confetti');
@@ -277,9 +573,9 @@ function playState(state, { force = false } = {}) {
   // layer, mirroring the walk/skip treatment. Tempo: the WebP's frame
   // timing is baked (12fps groove); BPM tiers still switch states and
   // the music engine's host bounce carries the tempo feel.
-  if (/\.webp$/i.test(String(CLIPS[state] || ''))) {
+  if (/\.webp$/i.test(String(clipFile || ''))) {
     videos.forEach((v) => { v.classList.remove('active'); v.pause(); });
-    const url = assetUrl(CLIPS[state]);
+    const url = assetUrl(clipFile);
     if (danceImg.dataset.src !== url) {
       danceImg.dataset.src = url;
       danceImg.src = url; // (re)setting src restarts the loop cleanly
@@ -295,8 +591,10 @@ function playState(state, { force = false } = {}) {
   const prev = videos[activeVideo];
   next.oncanplay = null;
   next.onerror = null;
-  next.src = assetUrl(CLIPS[state]);
-  next.loop = true;
+  next.src = assetUrl(clipFile);
+  // v5.5.23: region clips are wrapped by the loop engine, not the
+  // native loop (which would play the settle beat at the file end).
+  next.loop = !LOOP_REGIONS[framingKey(clipFile)];
   next.muted = true;
   const start = () => {
     if (gen !== animGen) return; // superseded switch: never stack layers
@@ -304,6 +602,7 @@ function playState(state, { force = false } = {}) {
     next.classList.add('active');
     stillEl.style.opacity = '0'; // clip owns the stage now
     activeVideo = videos.indexOf(next);
+    loopBegin(clipFile, gen);
     applyRate();
     updateBubbleAnchor();
     setTimeout(() => {
@@ -326,6 +625,110 @@ function playState(state, { force = false } = {}) {
   if (next.readyState >= 3) requestAnimationFrame(start);
 }
 
+/* ================= v5.5.23 loop engine =================
+ * Owns the wrap of every looping stage clip (see LOOP_REGIONS note).
+ * A 50ms watcher on the active element triggers a dual-video
+ * crossfade at the loop point: region clips jump end→start inside
+ * the groove; all other clips crossfade the file seam (end→0).
+ * One-shots (phone intro/outro, welcome-back) opt out — their
+ * playOneShot machinery sets loop=false and drives 'ended' itself.
+ * If the twin element can't be readied within ~650ms, the fallback
+ * is a hard seek on the active element (the phase-matched points
+ * make even the cut land mid-motion, never on the settle pose). */
+const loopCtx = { file: null, key: null, gen: 0, crossing: false, cycles: 0 };
+function loopBegin(file, gen) {
+  loopCtx.file = file;
+  loopCtx.key = framingKey(file);
+  loopCtx.gen = gen;
+  loopCtx.crossing = false;
+  loopCtx.cycles = 0;
+}
+function loopCrossfade(target) {
+  const cur = videos[activeVideo];
+  const nxt = videos[1 - activeVideo];
+  if (!cur || !nxt || loopCtx.crossing) return;
+  loopCtx.crossing = true;
+  const gen = loopCtx.gen;
+  let finished = false;
+  const finish = () => {
+    if (finished) return; finished = true;
+    if (gen !== animGen) { loopCtx.crossing = false; return; }
+    nxt.classList.add('active');
+    cur.classList.remove('active');
+    activeVideo = videos.indexOf(nxt);
+    nxt.loop = !LOOP_REGIONS[loopCtx.key];
+    applyRate();
+    loopCtx.cycles++;
+    reportLoop();
+    setTimeout(() => { if (gen === animGen) { try { cur.pause(); } catch (_) {} } }, 420);
+    loopCtx.crossing = false;
+  };
+  const hardSeek = setTimeout(() => {
+    if (finished) return; finished = true;
+    try { cur.currentTime = target; loopCtx.cycles++; reportLoop(); } catch (_) {}
+    loopCtx.crossing = false;
+  }, 650);
+  const ready = () => { clearTimeout(hardSeek); finish(); };
+  nxt.loop = true; nxt.muted = true;
+  nxt.oncanplay = null; nxt.onerror = null;
+  if (!nxt.currentSrc || nxt.dataset.loopSrc !== loopCtx.file) {
+    nxt.dataset.loopSrc = loopCtx.file;
+    nxt.src = assetUrl(loopCtx.file);
+    nxt.oncanplay = () => { try { nxt.currentTime = target; } catch (_) {} };
+  } else {
+    try { nxt.currentTime = target; } catch (_) {}
+  }
+  nxt.onseeked = ready;
+  const p = nxt.play(); if (p && p.catch) p.catch(() => {});
+  setTimeout(() => {
+    if (!finished && nxt.readyState >= 3 && Math.abs(nxt.currentTime - target) < 0.6) {
+      clearTimeout(hardSeek); finish();
+    }
+  }, 500);
+}
+setInterval(() => {
+  if (oneShot) return; // one-shots own their element
+  const v = videos[activeVideo];
+  if (!v || !v.classList.contains('active') || v.readyState < 2) return;
+  // An ended region clip (watcher starved by a throttled timer) must
+  // never sit frozen on the settle frame: restart it in the groove.
+  if (v.ended && loopCtx.file && LOOP_REGIONS[loopCtx.key]) {
+    try { v.currentTime = LOOP_REGIONS[loopCtx.key].start; v.play().catch(() => {}); } catch (_) {}
+    return;
+  }
+  if (v.paused) return;
+  if (!loopCtx.file || loopCtx.gen !== animGen || loopCtx.crossing) return;
+  const region = LOOP_REGIONS[loopCtx.key];
+  const t = v.currentTime;
+  if (region) {
+    if (Number.isFinite(v.duration) && t >= region.end - LOOP_XFADE_SEC) {
+      loopCrossfade(region.start);
+    }
+  } else if (Number.isFinite(v.duration) && v.duration > 1.2
+      && t >= v.duration - SEAM_XFADE_SEC) {
+    loopCrossfade(0.02);
+  }
+}, 50);
+/* Loop report → main → diagnostic bundle: which treatment each
+ * shipped clip carries + live cycle counts for the playing clip. */
+let loopReportTimer = null;
+function reportLoop() {
+  clearTimeout(loopReportTimer);
+  loopReportTimer = setTimeout(() => {
+    if (window.mocha && window.mocha.loopReport) {
+      try {
+        window.mocha.loopReport({
+          regions: LOOP_REGIONS,
+          walkRegion: WALK_REGION,
+          seamXfadeSec: SEAM_XFADE_SEC,
+          current: loopCtx.file
+            ? { file: loopCtx.key, cycles: loopCtx.cycles } : null,
+        });
+      } catch (_) {}
+    }
+  }, 300);
+}
+
 function applyRate() {
   const v = videos[activeVideo];
   v.playbackRate = sleepy && currentState === 'idle' ? 0.55 : 1;
@@ -344,6 +747,9 @@ function applyRate() {
 function presentationAspect() {
   const stage = $('stage');
   if (stage.classList.contains('walking')) {
+    if (walkVid && !walkVid.hidden && walkVid.videoWidth > 0) {
+      return walkVid.videoWidth / walkVid.videoHeight;
+    }
     const img = !skipEl.hidden ? skipEl : walkEl;
     if (img && img.naturalWidth > 0) return img.naturalWidth / img.naturalHeight;
   }
@@ -386,6 +792,92 @@ function burst(state, ms, then) {
   overrideUntil = Date.now() + ms + RESUME_DELAY_MS;
 }
 
+/* ================= v5.5.22 phone check (30-min long idle) =================
+ * Main's watcher (ideas-m createPhoneCheck) sends mocha:phone-check
+ * {active} at 30 min of system idle / on return. Sequence:
+ *   enter → phone-in (pocket → phone up, once) → phone-loop (reading /
+ *   scroll / smirk, loops seamlessly for as long as he's away)
+ *   exit  → phone-out (put away, once) → welcome-back (stretch + yawn,
+ *   once) → normal idle rotation.
+ * Only the loop body loops; intro/outro/welcome-back are one-shots.
+ * The whole state is full-body: in waist-up presentation the framing
+ * gate keeps her on the still and the sequence never engages. */
+const phone = { active: false, phase: null, enterTimer: null };
+let oneShot = null; // { state, next, iv, timer }
+function cancelOneShot() {
+  if (!oneShot) return;
+  clearInterval(oneShot.iv); clearTimeout(oneShot.timer); oneShot = null;
+}
+function playOneShot(state, maxMs, next) {
+  cancelOneShot();
+  oneShot = { state, next, iv: null, timer: null };
+  playState(state, { force: true });
+  const iv = setInterval(() => {
+    if (!oneShot || oneShot.state !== state || currentState !== state) {
+      clearInterval(iv); return;
+    }
+    const v = videos[activeVideo];
+    if (v && v.classList.contains('active') && v.readyState >= 2) {
+      v.loop = false; // one-shot: 'ended' (or the backstop) advances
+      clearInterval(iv);
+    }
+  }, 150);
+  oneShot.iv = iv;
+  oneShot.timer = setTimeout(() => {
+    if (oneShot && oneShot.state === state) {
+      const n = oneShot.next; cancelOneShot(); if (n) n();
+    }
+  }, maxMs);
+}
+function oneShotEnded() {
+  if (oneShot && currentState === oneShot.state) {
+    const n = oneShot.next; cancelOneShot(); if (n) n();
+  }
+}
+function enterPhone() {
+  if (phone.phase || !phone.active) return;
+  if (framingMismatch(CLIPS['phone-loop']) || !framingOf(CLIPS['phone-loop'])) return;
+  if (underlyingState() !== 'idle' && currentState !== 'idle') return; // engage only from rest
+  phone.phase = 'in';
+  playOneShot('phone-in', 4500, () => {
+    if (phone.phase !== 'in') return;
+    phone.phase = 'loop';
+    playState('phone-loop', { force: true });
+  });
+}
+function exitPhone() {
+  if (!phone.phase || phone.phase === 'out' || phone.phase === 'wb') return;
+  phone.phase = 'out';
+  playOneShot('phone-out', 4500, () => {
+    if (phone.phase !== 'out') return;
+    phone.phase = 'wb';
+    playOneShot('welcome-back', 8000, () => {
+      phone.phase = null;
+      playState(underlyingState(), { force: true });
+    });
+  });
+}
+if (window.mocha && window.mocha.on) {
+  window.mocha.on('mocha:phone-check', (p) => {
+    if (!p) return;
+    if (p.active) {
+      phone.active = true;
+      enterPhone();
+      // If she wasn't resting when the signal landed, keep trying
+      // while the away stretch lasts.
+      clearInterval(phone.enterTimer);
+      phone.enterTimer = setInterval(() => {
+        if (!phone.active || phone.phase) { clearInterval(phone.enterTimer); return; }
+        enterPhone();
+      }, 5000);
+    } else {
+      phone.active = false;
+      clearInterval(phone.enterTimer);
+      exitPhone();
+    }
+  });
+}
+
 /* ================= v5.5.11 rarity-weighted idle animations =================
  * In full-body mode the resting presentation is the still — she stands but
  * doesn't move. This engine fixes that: every random 20–60s (configurable)
@@ -402,14 +894,22 @@ function burst(state, ms, then) {
  * document visible. */
 const IDLE_TIER_WEIGHTS = { common: 70, uncommon: 22, rare: 8 };
 const IDLE_POOL_BUILTINS = {
+  // v5.5.23: the video-generated living idles land (alpha-keyed,
+  // Coffee-approved 2026-12-27). Rarity mapping is Coffee's: calm is
+  // the base idle (CLIPS.idle), stretch+yawn common, playful
+  // uncommon, coffee sip + fries rare. The old eating OVERLAY stays
+  // retired — the fries VIDEO replaces it in the rare pool.
   common: [
-    { id: 'builtin-sway', label: 'Idle sway', kind: 'clip', file: 'idle.webm', maxMs: 8000 },
-    { id: 'builtin-stretch', label: 'Stretch', kind: 'clip', file: 'waking.webm', maxMs: 8000 },
+    { id: 'builtin-calm', label: 'Calm idle', kind: 'clip', file: 'idle-fluid.webm', maxMs: 9000 },
+    { id: 'builtin-stretch', label: 'Stretch + yawn', kind: 'clip', file: 'idle-stretch.webm', maxMs: 9000 },
   ],
-  uncommon: [],
+  uncommon: [
+    { id: 'builtin-playful', label: 'Playful (locs flip + nail check)', kind: 'clip', file: 'idle-playful.webm', maxMs: 9000 },
+  ],
   rare: [
-    { id: 'builtin-dance-burst', label: 'Mini dance burst', kind: 'clip', file: 'dance-anim.webp', maxMs: 5000 },
-    { id: 'builtin-eat', label: 'Snack break', kind: 'overlay', overlay: 'eat', maxMs: 5200 },
+    { id: 'builtin-coffee', label: 'Coffee sip', kind: 'clip', file: 'idle-coffee.webm', maxMs: 9000 },
+    { id: 'builtin-snack', label: 'Snack (fries)', kind: 'clip', file: 'idle-snack.webm', maxMs: 9000 },
+    { id: 'builtin-dance-burst', label: 'Mini dance burst', kind: 'clip', file: 'dance-fluid.webm', maxMs: 5000 },
     { id: 'builtin-parade', label: 'Cat parade peek', kind: 'overlay', overlay: 'parade', maxMs: 6000 },
   ],
 };
@@ -427,6 +927,15 @@ function rebuildIdlePool() {
       });
     }
   }
+  // v5.5.23: the worn outfit's own idle joins the common pool at
+  // double weight — wearing a fit should FEEL like her living in it.
+  // (typeof guard: headless pool tests eval this segment standalone.)
+  if (typeof currentOutfit !== 'undefined' && currentOutfit && currentOutfit !== 'signature') {
+    idlePool.common.push({
+      id: 'outfit-idle', label: 'Outfit idle', kind: 'clip',
+      file: 'outfits/' + currentOutfit + '-idle.webm', maxMs: 9000, weight: 2,
+    });
+  }
 }
 rebuildIdlePool();
 
@@ -434,18 +943,32 @@ const idleAnim = {
   enabled: true, minSec: 20, maxSec: 60,
   timer: null, playing: false, lastId: '', finishTimer: null, deepSleep: false,
 };
+/* v5.5.22: a pool clip only plays in the presentation mode its
+ * framing matches; overlays (drawn over the still) always allowed;
+ * unclassified Studio clips wait for their tag. */
+function poolEntryAllowed(e) {
+  if (!e || e.kind !== 'clip') return true;
+  // typeof guards: headless picker tests eval this segment standalone.
+  if (typeof framingOf !== 'function' || typeof presentationFraming !== 'function') return true;
+  const f = framingOf(e.file);
+  if (!f) return false;
+  return f === presentationFraming();
+}
 function pickIdleEntry(rng) {
   const rand = typeof rng === 'function' ? rng : Math.random;
+  // v5.5.22: framing-filtered tiers (typeof guard: the headless picker
+  // tests eval this segment without the framing section loaded).
+  const allow = typeof poolEntryAllowed === 'function' ? poolEntryAllowed : () => true;
   // Weighted tier pick among NON-EMPTY tiers only.
   const tiers = Object.keys(IDLE_TIER_WEIGHTS)
-    .filter((t) => idlePool[t] && idlePool[t].length);
+    .filter((t) => idlePool[t] && idlePool[t].some(allow));
   if (!tiers.length) return null;
   let total = 0;
   for (const t of tiers) total += IDLE_TIER_WEIGHTS[t];
   let roll = rand() * total;
   let tier = tiers[tiers.length - 1];
   for (const t of tiers) { roll -= IDLE_TIER_WEIGHTS[t]; if (roll <= 0) { tier = t; break; } }
-  let entries = idlePool[tier];
+  let entries = idlePool[tier].filter(allow);
   // No immediate repeats when the tier offers a choice.
   if (entries.length > 1) {
     const fresh = entries.filter((e) => e.id !== idleAnim.lastId);
@@ -490,9 +1013,9 @@ function playIdleEntry(entry) {
   if (entry.kind === 'overlay') {
     let fired = false;
     try {
-      if (entry.overlay === 'eat' && window.MochaIdeasR && window.MochaIdeasR.doEat) {
-        window.MochaIdeasR.doEat(); fired = true;
-      } else if (entry.overlay === 'parade' && window.MochaGremlin
+      // v5.5.22: the eating overlay is retired (fries video is a real
+      // clip now) — parade is the only overlay entry left.
+      if (entry.overlay === 'parade' && window.MochaGremlin
           && window.MochaGremlin.catParade) {
         fired = window.MochaGremlin.catParade('idle-peek') !== false;
       }
@@ -527,6 +1050,7 @@ function finishIdleClip() {
 }
 videos.forEach((v) => v.addEventListener('ended', () => {
   if (idleAnim.playing && currentState === 'idle-clip') finishIdleClip();
+  oneShotEnded(); // v5.5.22: phone sequence / welcome-back one-shots
 }));
 /* v5.5.18 bubble anchor: recompute once the presentation's intrinsic
  * size is known (still/outfit art load, clip metadata arrival). */
@@ -561,6 +1085,16 @@ if (window.mocha && window.mocha.on) {
 window.MochaIdleAnim = {
   pool: () => JSON.parse(JSON.stringify(idlePool)),
   _test: { pickIdleEntry, idleAnimAllowed, applyIdleAnimConfig, rebuildIdlePool },
+};
+window.MochaFraming = {
+  map: () => ({ ...assetFraming }),
+  of: (file) => framingOf(file),
+  mismatch: (file) => framingMismatch(file),
+  _test: { framingMetrics, framingVerdict, classifyAssetFraming, poolEntryAllowed },
+};
+window.MochaPhone = {
+  state: () => ({ active: phone.active, phase: phone.phase }),
+  _test: { enterPhone, exitPhone },
 };
 
 function refreshSleepy() {
@@ -697,6 +1231,14 @@ window.mocha.on('mocha:outfit', (payload) => {
   if (!payload || !payload.stillDataUrl) return;
   stillEl.dataset.fallback = '';
   stillEl.src = payload.stillDataUrl;
+  // v5.5.23: track the worn outfit so its dance/idle clips take over
+  // (resolveClipFile / rebuildIdlePool) and refresh the live stage.
+  const nextOutfit = payload.id || 'signature';
+  if (nextOutfit !== currentOutfit) {
+    currentOutfit = nextOutfit;
+    rebuildIdlePool();
+    if (currentState) playState(currentState, { force: true });
+  }
 });
 
 window.mocha.on('mocha:size', (key) => {
@@ -862,6 +1404,14 @@ document.addEventListener('contextmenu', (e) => {
   const init = await window.mocha.init();
   initGremlin = init.gremlin || null;
   assetsBase = init.assetsDir;
+  // v5.5.23: adopt the persisted outfit at launch so its dance/idle
+  // clips are live from the first frame (previously only Wear This
+  // set this, and a relaunched app silently reverted to Signature
+  // clips behind a non-Signature still).
+  if (init.outfitId) {
+    currentOutfit = init.outfitId;
+    rebuildIdlePool();
+  }
   if (window.MochaVoice) {
     MochaVoice.init({
       enabled: !init.voice || init.voice.enabled,
@@ -941,6 +1491,33 @@ document.addEventListener('contextmenu', (e) => {
     skipEl.onload = () => { skipEl.dataset.ok = '1'; };
     skipEl.onerror = () => { skipEl.hidden = true; };
     skipEl.src = assetUrl('skip-anim.webp');
+  }
+  if (walkVid) { // v5.5.22 video walk cycle (clips-pack overlay)
+    walkVid.addEventListener('loadeddata', () => { walkVid.dataset.ok = '1'; });
+    walkVid.addEventListener('error', () => { walkVid.hidden = true; });
+    // v5.5.23: region-only looping — the phase-matched stride cycle
+    // [WALK_REGION] loops; the file's head/tail (off-phase strides,
+    // seam diff ~80) never shows. Hard seek is safe here: the two
+    // boundary frames are near-identical (measured diff ~1.8).
+    walkVid.loop = false;
+    walkVid.addEventListener('timeupdate', () => {
+      if (walkVid.currentTime >= WALK_REGION.end) {
+        try { walkVid.currentTime = WALK_REGION.start; } catch (_) {}
+      }
+    });
+    walkVid.addEventListener('ended', () => {
+      try { walkVid.currentTime = WALK_REGION.start; walkVid.play().catch(() => {}); } catch (_) {}
+    });
+    walkVid.src = assetUrl('walk-video.webm');
+  }
+  // v5.5.22: report shipped framing tags to main (diagnostics), then
+  // verify built-ins + cycles with the canvas classifier in the
+  // background (assignments queue themselves in applyClipAssignments).
+  reportFraming();
+  reportLoop(); // v5.5.23: ship the loop table to diagnostics too
+  for (const f of new Set([...Object.values(CLIPS),
+      'walk-anim.webp', 'skip-anim.webp', 'walk-video.webm'])) {
+    queueFramingClassification(f);
   }
   if (init.layout) applyLayout(init.layout);
   if (window.ResizeObserver) {
@@ -1139,13 +1716,28 @@ window.mocha.on('mocha:behavior', ({ flip, walking, moveType }) => {
     // loaded, keep the still visible (no-walk-art) — never invisible.
     let showEl = null;
     if (walking) {
-      const want = moveType === 'skip' ? skipEl : walkEl;
-      const other = moveType === 'skip' ? walkEl : skipEl;
-      showEl = (want && want.dataset.ok === '1') ? want
-        : (other && other.dataset.ok === '1' ? other : null);
+      // v5.5.22: the video walk is the primary walk (sprite = fallback);
+      // walk/skip art is full-body, so in waist-up presentation the
+      // framing gate suppresses the cycles entirely (she glides on the
+      // still — the no-walk-art fallback — instead of a framing jump).
+      const cands = moveType === 'skip'
+        ? [skipEl, walkVid, walkEl] : [walkVid, walkEl, skipEl];
+      if (presentationFraming() === 'full') {
+        showEl = cands.find((el) => el && el.dataset.ok === '1') || null;
+      }
     }
     if (walkEl) walkEl.hidden = showEl !== walkEl;
     if (skipEl) skipEl.hidden = showEl !== skipEl;
+    if (walkVid) {
+      walkVid.hidden = showEl !== walkVid;
+      if (showEl === walkVid) {
+        if (walkVid.currentTime < WALK_REGION.start || walkVid.currentTime >= WALK_REGION.end) {
+          try { walkVid.currentTime = WALK_REGION.start; } catch (_) {}
+        }
+        const pr = walkVid.play(); if (pr && pr.catch) pr.catch(() => {});
+      }
+      else walkVid.pause();
+    }
     stageEl.classList.toggle('no-walk-art', walking && !showEl);
     updateBubbleAnchor();
   }
@@ -1158,6 +1750,9 @@ promptEl.addEventListener('blur', reportTyping);
 promptEl.addEventListener('input', reportTyping);
 document.addEventListener('mousedown', () => {
   idleAnim.deepSleep = false; // real interaction ends any deep-sleep pause
+  // v5.5.22: touching her ends the phone state locally too (main's
+  // watcher also sees the input and confirms within a poll).
+  if (phone.phase) { phone.active = false; clearInterval(phone.enterTimer); exitPhone(); }
   window.mocha.interacted();
   if (window.MochaVoice) MochaVoice.noteInteraction();
   if (window.mochaVoiceLocal) mochaVoiceLocal.noteInteraction();
@@ -1503,6 +2098,9 @@ window.mocha.on('mocha:voice', ({ event, text, userInitiated }) => {
 window.mocha.on('mocha:voice-config', (cfg) => {
   if (typeof cfg.enabled === 'boolean' && window.MochaVoice) MochaVoice.setEnabled(cfg.enabled);
   if (typeof cfg.quietHours === 'boolean' && window.MochaVoice) MochaVoice.setQuietHours(cfg.quietHours);
+  // v5.5.22: voice volume applies to EVERY output path — speechSynthesis
+  // (MochaVoice) included, not just the local engines.
+  if (typeof cfg.volume === 'number' && window.MochaVoice) MochaVoice.setVolume(cfg.volume);
   if (window.mochaVoiceLocal) {
     if (typeof cfg.enabled === 'boolean') mochaVoiceLocal.setEnabled(cfg.enabled);
     if (typeof cfg.volume === 'number') mochaVoiceLocal.setVolume(cfg.volume);

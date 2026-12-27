@@ -26,8 +26,11 @@ contextBridge.exposeInMainWorld('mocha', {
   voiceLocalWake: (payload) => ipcRenderer.send('mocha:voice-local-wake', payload),
   voiceLocalState: (payload) => ipcRenderer.send('mocha:voice-local-state', payload),
   voiceEnergy: (payload) => ipcRenderer.send('mocha:voice-energy', payload),
+  assetFraming: (payload) => ipcRenderer.send('mocha:asset-framing', payload),
+  loopReport: (payload) => ipcRenderer.send('mocha:loop-report', payload),
   // v5.1 Voice Lab (XTTS cloned voice, consented profiles)
   voiceLabStatus: () => ipcRenderer.invoke('mocha:voice-lab-status'),
+  voiceLabSetVolume: (payload) => ipcRenderer.invoke('mocha:voice-lab-set-volume', payload),
   voiceLabSetup: (opts) => ipcRenderer.invoke('mocha:voice-lab-setup', opts),
   voiceLabProbe: () => ipcRenderer.invoke('mocha:voice-lab-probe'),
   voiceLabCreateProfile: (payload) => ipcRenderer.invoke('mocha:voice-lab-create-profile', payload),

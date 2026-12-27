@@ -339,6 +339,13 @@
       : 'XTTS engine not ready. Piper/speechSynthesis is covering. '
         + 'The probe result below is the ground truth — no guessing.';
     renderProbe(st);
+    // v5.5.22: keep the volume slider in sync with config (unless the
+    // user is mid-drag on it right now).
+    if (volSlider && typeof st.volume === 'number'
+        && document.activeElement !== volSlider) {
+      volSlider.value = String(Math.round(st.volume * 100));
+      $('voice-volume-label').textContent = Math.round(st.volume * 100) + '%';
+    }
     $('setup-xtts').disabled = !!st.setupRunning;
     $('setup-xtts').textContent = st.xttsInstalled
       ? 'Re-run XTTS setup' : 'Set up XTTS (~5GB once)';
@@ -464,6 +471,17 @@
     catch (_) { refresh(); }
     $('probe-xtts').disabled = false;
   });
+
+  // v5.5.22: voice volume slider — one config (voiceVolume) drives
+  // XTTS lines, Piper fallback and speechSynthesis alike.
+  const volSlider = $('voice-volume');
+  if (volSlider) {
+    volSlider.addEventListener('input', async () => {
+      $('voice-volume-label').textContent = volSlider.value + '%';
+      try { await window.mocha.voiceLabSetVolume({ volume: Number(volSlider.value) / 100 }); }
+      catch (_) {}
+    });
+  }
 
   $('precache-lines').addEventListener('click', async () => {
     const btn = $('precache-lines');

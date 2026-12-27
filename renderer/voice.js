@@ -163,7 +163,7 @@
   const state = {
     inited: false,
     enabled: true,
-    volume: 0.8,
+    volume: 0.5, // v5.5.22: matches the new config default (init overrides)
     pitch: 1.15,
     rate: 1.02,
     quietHours: true,          // true | false | { start: 23, end: 7 }

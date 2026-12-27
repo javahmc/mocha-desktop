@@ -42,7 +42,7 @@
     onWake: null,          // ({command, transcript}) => void
     onState: null,         // (stateSnapshot) => void
     enabled: true,         // voice lines on/off (mirrors config.voiceEnabled)
-    volume: 0.8,
+    volume: 0.5,           // v5.5.22: matches the new config default (init overrides)
     quietHours: true,
     lastInteractionAt: 0,
     piperReady: false,

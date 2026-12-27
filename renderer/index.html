@@ -101,6 +101,10 @@
            animated WebP). Shown only while #stage.walking (wander mode);
            replaces the CSS walkbob. Faces right; .flipped mirrors it. -->
       <img id="walk-cycle" alt="" draggable="false" hidden />
+      <!-- v5.5.22: video walk cycle (approved fluid walk, keyed alpha
+           WebM, 4 phase-matched strides). Preferred over the sprite
+           walk when it loads; the sprite remains the fallback. -->
+      <video id="walk-cycle-video" muted loop playsinline hidden></video>
       <!-- v5.5.14: skip cycle v3 (playful anime skip, Coffee-approved; uneven
            frame durations baked into the WebP). Wander picks walk vs
            skip by mischief tier; skip is the rarer gremlin-energy move. -->

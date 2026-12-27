@@ -69,20 +69,29 @@ const STUDIO_STATES = [
 /* v5.5.11 idle pool — built-in entries per rarity tier. The pet renderer
  * (renderer/renderer.js) carries the same table for playback; this copy
  * feeds the Studio status list so empty tiers are labelled honestly.
- * Entry kinds: 'clip' = built-in webm; 'overlay' = renderer effect (the
- * batch-R eating overlay — there is no eating video clip). A Studio
+ * Entry kinds: 'clip' = built-in webm; 'overlay' = renderer effect
+ * (cat parade). v5.5.22 retired the batch-R eating overlay entry — the
+ * snack break is a real video clip now (idle-snack.webm). A Studio
  * assignment for a tier adds one 'studio' entry to that tier. */
 const IDLE_TIERS = ['common', 'uncommon', 'rare'];
 const IDLE_TIER_WEIGHTS = { common: 70, uncommon: 22, rare: 8 };
 const IDLE_POOL_BUILTINS = {
+  // v5.5.22 (mirrors the renderer pool): the video-generated living
+  // idles are in — calm (common), stretch+yawn (common), playful
+  // (uncommon), coffee sip + fries (rare). The old eating overlay
+  // stays retired; the fries VIDEO is its replacement.
   common: [
-    { id: 'builtin-sway', label: 'Idle sway (idle clip)', kind: 'clip', file: 'idle.webm' },
-    { id: 'builtin-stretch', label: 'Stretch (waking clip)', kind: 'clip', file: 'waking.webm' },
+    { id: 'builtin-calm', label: 'Calm idle', kind: 'clip', file: 'idle-fluid.webm' },
+    { id: 'builtin-stretch', label: 'Stretch + yawn', kind: 'clip', file: 'idle-stretch.webm' },
   ],
-  uncommon: [],
+  uncommon: [
+    { id: 'builtin-playful', label: 'Playful (locs flip + nail check)', kind: 'clip', file: 'idle-playful.webm' },
+  ],
   rare: [
-    { id: 'builtin-dance-burst', label: 'Mini dance burst (dance clip)', kind: 'clip', file: 'dance-anim.webp' },
-    { id: 'builtin-eat', label: 'Snack break (eating overlay)', kind: 'overlay', file: '' },
+    { id: 'builtin-coffee', label: 'Coffee sip', kind: 'clip', file: 'idle-coffee.webm' },
+    { id: 'builtin-snack', label: 'Snack (fries)', kind: 'clip', file: 'idle-snack.webm' },
+    { id: 'builtin-dance-burst', label: 'Mini dance burst (fluid dance clip)', kind: 'clip', file: 'dance-fluid.webm' },
+    { id: 'builtin-parade', label: 'Cat parade peek (overlay)', kind: 'overlay', file: '' },
   ],
 };
 function idlePoolStatus(assignments) {

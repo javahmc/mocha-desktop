@@ -172,6 +172,7 @@ const DEFAULT_CONFIG = {
   size: 'M',
   alwaysOnTop: true,
   startWithWindows: false,
+  randomOutfitSwitch: true,      // v5.5.23: random outfit every 30min–3h (Coffee's spec)
   wander: true,                  // behavior engine on/off
   mischief: 'normal',            // calm | normal | feral
   screenAware: true,             // Coffee consented 2026-12-26; easy toggles everywhere
@@ -201,7 +202,7 @@ const DEFAULT_CONFIG = {
   gremlinCatParadeOnReply: true, // cat army celebration (rate-limited)
   // v4 voice lines + weather window
   voiceEnabled: true,
-  voiceVolume: 0.8,
+  voiceVolume: 0.5, // v5.5.22: 0.8 ran hot ("loud as hell" twice) — new installs start at half
   voiceQuietHours: true,         // silent 23:00-07:00 unless Coffee interacts
   weatherWindow: true,           // rain-on-glass / fog heart / golden hour
   weatherShowTemp: true,         // ambient temp chip (F and C)
@@ -410,6 +411,12 @@ function copyDiagnosticBundle() {
     config, state, logger,
     extra: { bridgeReady, perfActive, dndActive, pending: pending.size,
       music: musicState, updater: updater.getState().status, assetCheck: assetSelfCheck(),
+      // v5.5.22: per-asset framing tags (full-body vs waist-up) as
+      // classified by the renderer, plus the phone-check watcher state.
+      assetFraming: (typeof state !== 'undefined' && state && state.assetFraming) || null,
+      loopReport: (typeof state !== 'undefined' && state && state.loopReport) || null,
+      randomOutfit: (() => { try { return randomOutfitStatus(); } catch (_) { return null; } })(),
+      phoneCheck: (() => { try { return phoneCheck ? phoneCheck.status() : null; } catch (_) { return null; } })(),
       // v5.5.16: voice engine ground truth in every bundle — probe
       // result/error plus the setup+probe log tail (paths redacted by
       // diagnostics.redact). v5.5.13's bundle had ZERO probe entries.
@@ -436,7 +443,7 @@ function repliesPath() {
   }
   return path.join(userDataDir(), 'replies.json');
 }
-const REQUIRED_ASSETS = ['tray.png','mocha-still.webp','legs.webp','idle.webm','waking.webm','working.webm','making.webm','milestone.webm','dance.webm'];
+const REQUIRED_ASSETS = ['tray.png','mocha-still.webp','legs.webp','idle.webm','waking.webm','working.webm','making.webm','milestone.webm','dance.webm','dance-fluid.webm'];
 let _assetsDirCache = null;
 function assetCandidates() {
   const c = [];
@@ -1156,6 +1163,23 @@ function buildMenu() {
       },
     },
     {
+      // v5.5.22: voice volume control (the fine slider lives in the
+      // Voice Lab window; the tray gets quick-set levels). One config —
+      // config.voiceVolume — drives XTTS, Piper and speechSynthesis.
+      label: `Voice volume — ${Math.round((typeof config.voiceVolume === 'number' ? config.voiceVolume : 0.5) * 100)}%`,
+      submenu: [0, 0.25, 0.5, 0.75, 1].map((v) => ({
+        label: v === 0 ? 'Mute (0%)' : `${Math.round(v * 100)}%`,
+        type: 'radio',
+        checked: Math.abs((typeof config.voiceVolume === 'number' ? config.voiceVolume : 0.5) - v) < 0.01,
+        click: () => {
+          config.voiceVolume = v;
+          saveConfig();
+          send('mocha:voice-config', { volume: v });
+          refreshTrayMenu();
+        },
+      })),
+    },
+    {
       label: 'Weather window (rain on glass)',
       type: 'checkbox',
       checked: config.weatherWindow !== false,
@@ -1347,6 +1371,17 @@ function buildMenu() {
         config.startWithWindows = !config.startWithWindows;
         saveConfig();
         applyStartWithWindows();
+        refreshTrayMenu();
+      },
+    },
+    {
+      label: 'Random outfit switching (30min–3h)',
+      type: 'checkbox',
+      checked: config.randomOutfitSwitch !== false,
+      click: () => {
+        config.randomOutfitSwitch = config.randomOutfitSwitch === false;
+        saveConfig();
+        scheduleRandomOutfit();
         refreshTrayMenu();
       },
     },
@@ -3205,6 +3240,9 @@ function initLocalModules() {
   voiceLab.registerIpc(ipcMain, {
     openWindow: openVoiceLab,
     onStatusChanged: () => refreshTrayMenu(),
+    // v5.5.22: Voice Lab slider writes config.voiceVolume (the module
+    // persists it); this hook pushes it live to the pet renderer.
+    onVolumeChanged: (v) => send('mocha:voice-config', { volume: v }),
   });
   brainLocal = createBrainLocal({ userDataDir: userDataDir(), getConfig: () => config });
   voiceLocal.registerIpc(ipcMain, send, {
@@ -3372,6 +3410,7 @@ wardrobeCatalog.registerWardrobeIpc(ipcMain, {
       id: outfit.id,
       stillDataUrl: outfitStillDataUrl(outfit.id),
     });
+    scheduleRandomOutfit(); // v5.5.23: manual picks reset the random clock
   },
 });
 dreamsModule.registerDreamsIpc(ipcMain, dreamStore);
@@ -3606,6 +3645,36 @@ const deepSleep = ideasM.createDeepSleep({
   },
 });
 
+/* v5.5.22 phone check: after 30 min of system idle she goes on her
+ * phone (renderer plays intro → seamless reading loop) until real input
+ * returns; on exit the renderer plays the put-away + welcome-back
+ * stretch. Layers UNDER the 90-min AFK ambient and the 3h deep sleep —
+ * canEnter refuses to start while she is busy, dancing, in perf mode,
+ * or while an ambient window owns the screen. The clip segments ship as
+ * assets/idle-phone-*.webm; until they exist the state never triggers. */
+const phoneCheck = ideasM.createPhoneCheck({
+  getConfig: () => config,
+  getIdleSec: systemIdleSeconds,
+  log: (tag, msg, extra) => { if (logger) logger.info(tag, msg, extra || {}); },
+  canEnter: () => {
+    try {
+      if (perfActive || pending.size > 0) return false;
+      if (musicState && musicState.dancing) return false;
+      if (superIdleAmbient) return false;
+      if (ambientWin && !ambientWin.isDestroyed()) return false;
+      return fs.existsSync(path.join(assetsDir(), 'idle-phone-loop.webm'));
+    } catch (_) { return false; }
+  },
+  onEnter: ({ idleSec }) => {
+    sendRaw('mocha:phone-check', { active: true });
+    if (logger) logger.info('phone-check', 'on her phone', { idleSec });
+  },
+  onExit: ({ idleSec }) => {
+    sendRaw('mocha:phone-check', { active: false });
+    if (logger) logger.info('phone-check', 'welcome back', { idleSec });
+  },
+});
+
 const voiceInterrupt = ideasM.createVoiceInterrupt({
   getConfig: () => config,
   log: (tag, msg, extra) => { if (logger) logger.info(tag, msg, extra || {}); },
@@ -3619,6 +3688,20 @@ const voiceInterrupt = ideasM.createVoiceInterrupt({
  * from any future wake pipeline calling voiceInterrupt.noteEnergy(). */
 ipcMain.on('mocha:voice-energy', (_e, payload) => {
   if (payload && typeof payload === 'object') voiceInterrupt.noteEnergy(payload);
+});
+/* v5.5.22: the renderer's asset framing classifications (full-body vs
+ * waist-up per clip) persist in state and ride the diagnostic bundle. */
+ipcMain.on('mocha:asset-framing', (_e, payload) => {
+  if (payload && typeof payload === 'object' && !Array.isArray(payload)) {
+    state.assetFraming = payload;
+    saveState();
+  }
+});
+/* v5.5.23: loop-region table + live cycle counts from the renderer. */
+ipcMain.on('mocha:loop-report', (_e, payload) => {
+  if (payload && typeof payload === 'object' && !Array.isArray(payload)) {
+    state.loopReport = payload;
+  }
 });
 
 /* Music super-idle + wake watcher (30s tick):
@@ -3661,13 +3744,73 @@ function startSuperIdleWatchers() {
   superIdleTimer = setInterval(superIdleTick, 30000);
   if (afkSuperIdle.start) afkSuperIdle.start();
   if (deepSleep.start) deepSleep.start(); // batch M 4b: 3h deep-sleep watcher
+  if (phoneCheck.start) phoneCheck.start(); // v5.5.22: 30-min phone-check watcher
   if (animationStudio.start) animationStudio.start(); // overnight scheduler
+  scheduleRandomOutfit(); // v5.5.23: random outfit switching (30min–3h)
 }
 function stopSuperIdleWatchers() {
   if (superIdleTimer) { clearInterval(superIdleTimer); superIdleTimer = null; }
   if (afkSuperIdle.stop) afkSuperIdle.stop();
   if (deepSleep.stop) deepSleep.stop();
+  if (phoneCheck.stop) phoneCheck.stop();
   if (animationStudio.stop) animationStudio.stop();
+  if (randomOutfit.timer) { clearTimeout(randomOutfit.timer); randomOutfit.timer = null; }
+}
+
+/* ---------- v5.5.23 random outfit switching (Coffee's spec) ----------
+ * She changes outfits on her own: each gap is drawn randomly between
+ * 30 minutes and 3 hours. Only UNLOCKED outfits join the pool — a fit
+ * needs both its dance (the standing gate) and its idle shipped.
+ * Manual Wear This picks reset the clock. Switches are silent (no
+ * quip spam) and logged for the diagnostic bundle. */
+const randomOutfit = { timer: null, nextAt: null };
+function randomOutfitPool() {
+  try {
+    return wardrobeCatalog.OUTFITS
+      .filter((o) => outfitHasDance(o.id)
+        && (o.id === wardrobeCatalog.DEFAULT_OUTFIT_ID
+          || assetExists(path.join('outfits', o.id + '-idle.webm'))))
+      .map((o) => o.id);
+  } catch (_) { return [wardrobeCatalog.DEFAULT_OUTFIT_ID]; }
+}
+function randomOutfitStatus() {
+  return {
+    enabled: config.randomOutfitSwitch !== false,
+    nextAt: randomOutfit.nextAt,
+    pool: randomOutfitPool(),
+    log: (state.randomOutfitLog || []).slice(-20),
+  };
+}
+function scheduleRandomOutfit() {
+  if (randomOutfit.timer) { clearTimeout(randomOutfit.timer); randomOutfit.timer = null; }
+  randomOutfit.nextAt = null;
+  if (config.randomOutfitSwitch === false) return;
+  const ms = Math.round((30 + Math.random() * 150) * 60000); // 30min–3h
+  randomOutfit.nextAt = Date.now() + ms;
+  randomOutfit.timer = setTimeout(doRandomOutfitSwitch, ms);
+  if (randomOutfit.timer.unref) randomOutfit.timer.unref();
+}
+function doRandomOutfitSwitch() {
+  randomOutfit.timer = null;
+  try {
+    if (typeof quietMode === 'function' && quietMode()) { scheduleRandomOutfit(); return; }
+    const current = wardrobeCatalog.normalizeOutfitId(config.desktopOutfit);
+    const pool = randomOutfitPool().filter((id) => id !== current);
+    if (pool.length) {
+      const id = pool[Math.floor(Math.random() * pool.length)];
+      const res = wardrobeCatalog.wearOutfit(id, {
+        setConfig: (patch) => { Object.assign(config, patch); saveConfig(); },
+        hasDance: (oid) => outfitHasDance(oid),
+      });
+      if (res && res.ok) {
+        send('mocha:outfit', { id, stillDataUrl: outfitStillDataUrl(id) });
+        state.randomOutfitLog = [...(state.randomOutfitLog || []),
+          { at: new Date().toISOString(), id }].slice(-20);
+        saveState();
+      }
+    }
+  } catch (_) { /* a failed switch must never break the watcher chain */ }
+  scheduleRandomOutfit();
 }
 function cycleIdleMood() {
   const cur = IDLE_MOODS.includes(config.idleMood) ? config.idleMood : 'auto';
@@ -3831,7 +3974,7 @@ ipcMain.handle('mocha:init', () => ({
   },
   voice: {
     enabled: config.voiceEnabled !== false,
-    volume: typeof config.voiceVolume === 'number' ? config.voiceVolume : 0.8,
+    volume: typeof config.voiceVolume === 'number' ? config.voiceVolume : 0.5,
     quietHours: config.voiceQuietHours !== false,
   },
   weatherWindow: config.weatherWindow !== false,
@@ -4164,7 +4307,9 @@ if (!gotLock) {
           'Updated to v' + curVersion + ' ✦ updates are fully silent now — '
           + 'no installer wizard, no clicking through anything. When an '
           + 'update lands and you\'re away, I just upgrade myself and pop '
-          + 'back up. You never have to babysit an install again.'), 3500);
+          + 'back up. You never have to babysit an install again. '
+          + 'And my dance is brand new — real fluid motion now, no more '
+          + 'sprite flip. Put some music on and watch.'), 3500);
       }
       state.lastVersion = curVersion; saveState();
     } catch (_) {}

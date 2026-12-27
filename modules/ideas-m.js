@@ -11,6 +11,8 @@
  *  M5 'We got mail'   detectMail() /
  *                     createMailWatcher()  — recruiter keyword detection
  *  M4b Deep sleep     createDeepSleep()    — goodnight once after 3h idle
+ *  M4c Phone check    createPhoneCheck()   — on her phone after 30m idle,
+ *                                          welcome-back stretch on return
  *  12 Voice interrupt createVoiceInterrupt() — speech-energy vs TTS state
  *
  * Channels emitted (via the injected senders, wired in main.js):
@@ -327,6 +329,68 @@ function createDeepSleep(deps) {
   return { start, stop, poll, status };
 }
 
+/* ==================== 11b. Phone check (30-min long idle) ====================
+ * Coffee's spec (v5.5.22): after 30 minutes of system idle she goes on
+ * her phone and stays there until he comes back. This watcher mirrors
+ * createDeepSleep's shape but is a two-way state: onEnter fires once per
+ * idle stretch when the threshold is crossed (and the injected canEnter
+ * gate approves — asset present, not busy/gaming/dancing), onExit fires
+ * when real input returns (idle time drops under a minute). The 90-min
+ * AFK ambient and the 3h deep sleep layer on top untouched. */
+function createPhoneCheck(deps) {
+  const opts = deps || {};
+  const getConfig = typeof opts.getConfig === 'function' ? opts.getConfig : () => ({});
+  const getIdleSec = typeof opts.getIdleSec === 'function' ? opts.getIdleSec : () => 0;
+  const onEnter = typeof opts.onEnter === 'function' ? opts.onEnter : null;
+  const onExit = typeof opts.onExit === 'function' ? opts.onExit : null;
+  const canEnter = typeof opts.canEnter === 'function' ? opts.canEnter : () => true;
+  const log = typeof opts.log === 'function' ? opts.log : () => {};
+  const setIntervalFn = opts.setIntervalFn || setInterval;
+  const clearIntervalFn = opts.clearIntervalFn || clearInterval;
+  const pollMs = Number.isFinite(opts.pollMs) && opts.pollMs > 0 ? opts.pollMs : 15000;
+
+  let timer = null;
+  let away = false;
+  function thresholdSec() {
+    const c = getConfig() || {};
+    const min = Number.isFinite(c.phoneCheckMinutes) && c.phoneCheckMinutes > 0 ? c.phoneCheckMinutes : 30;
+    return min * 60;
+  }
+  function enabled() { const c = getConfig() || {}; return c.phoneCheckEnabled !== false; }
+  function poll() {
+    if (!enabled()) return status();
+    let idle = 0;
+    try { idle = Number(getIdleSec()) || 0; } catch (_) { idle = 0; }
+    if (away) {
+      if (idle < 60) { // real input: he's back
+        away = false;
+        log('phone-check', 'user returned', { idleSec: idle });
+        if (onExit) { try { onExit({ idleSec: idle }); } catch (_) {} }
+      }
+    } else if (idle >= thresholdSec()) {
+      let ok = false;
+      try { ok = !!canEnter(); } catch (_) { ok = false; }
+      if (ok) {
+        away = true;
+        log('phone-check', 'threshold reached', { idleSec: idle, thresholdSec: thresholdSec() });
+        if (onEnter) { try { onEnter({ idleSec: idle, thresholdSec: thresholdSec() }); } catch (_) {} }
+      }
+    }
+    return status();
+  }
+  function start() {
+    if (timer !== null) return status();
+    timer = setIntervalFn(poll, pollMs);
+    if (timer && typeof timer.unref === 'function') timer.unref();
+    return status();
+  }
+  function stop() { if (timer !== null) { try { clearIntervalFn(timer); } catch (_) {} timer = null; } return status(); }
+  function status() {
+    return { enabled: enabled(), thresholdSec: thresholdSec(), away, running: timer !== null };
+  }
+  return { start, stop, poll, status };
+}
+
 /* ==================== 12. Voice interruption (barge-in) ==================== */
 /* Condition: wake-word mic is listening AND TTS is currently speaking
  * AND user speech energy crosses the threshold -> stop current speech.
@@ -404,5 +468,6 @@ module.exports = {
   PROACTIVE_QUIPS,
   THOUGHT_BANK,
   createDeepSleep,
+  createPhoneCheck,
   createVoiceInterrupt,
 };

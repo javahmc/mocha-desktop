@@ -109,8 +109,28 @@ function sceneMedia(scene) {
     const ov = document.createElement('video');
     ov.className = 'danceroom-overlay';
     ov.muted = true; ov.loop = true; ov.playsInline = true; ov.autoplay = true;
-    ov.src = sceneSrc('../idle.webm');
+    ov.src = sceneSrc('../idle.webm'); // living idle joins in the follow-up release
     ov.addEventListener('error', () => ov.remove());
+    // v5.5.23 loop regions (Coffee's rule, same table as the pet
+    // renderer): a dance clip's settle-to-pose ending must never
+    // loop — when the overlay is playing a region clip, wrap inside
+    // the groove. The overlay is a single element, so the wrap is a
+    // seek at the phase-matched point (measured near-identical
+    // frames); non-region clips keep the native loop.
+    ov.addEventListener('timeupdate', () => {
+      const base = (ov.currentSrc || '').split('/').pop();
+      const region = DANCE_LOOP_REGIONS[base];
+      if (region && ov.currentTime >= region.end - 0.04) {
+        try { ov.currentTime = region.start; } catch (_) {}
+      }
+    });
+    ov.addEventListener('ended', () => {
+      const base = (ov.currentSrc || '').split('/').pop();
+      const region = DANCE_LOOP_REGIONS[base];
+      if (region) {
+        try { ov.currentTime = region.start; ov.play().catch(() => {}); } catch (_) {}
+      }
+    });
     wrap.appendChild(ov);
     // v5.5.19: dance v3 is an animated WebP — a <video> can't play it,
     // so the dancer gets a sibling <img> overlay for dance clips; the
@@ -476,15 +496,31 @@ function hintText() {
 // pick (V key) pins one clip. Studio-rendered dance clips slot in by
 // assigning dance-slow/mid/fast states (files land in assets/).
 const DANCE_TIERS = {
-  slow: ['../dance-anim.webp'],
-  mid: ['../dance-anim.webp'],
-  fast: ['../dance-anim.webp'],
+  slow: ['../dance-fluid.webm'],
+  mid: ['../dance-fluid.webm'],
+  fast: ['../dance-fluid.webm'],
+};
+/* v5.5.23: groove loop regions for dance clips in the room (mirror
+ * of the pet renderer's LOOP_REGIONS — keep the two tables in sync).
+ * Intro plays once; [start, end] loops. Applies to any overlay clip
+ * whose basename matches, including outfit dances slotted in via
+ * Studio assignment or a pin. */
+const DANCE_LOOP_REGIONS = {
+  'dance-fluid.webm': { start: 1.83, end: 3.17 }, // tight groove (see renderer LOOP_REGIONS)
+  'pink-satin-dance.webm': { start: 0.83, end: 3.33 },
+  'y2k-baddie-dance.webm': { start: 0.67, end: 4.50 },
+  'lavender-mini-dance.webm': { start: 1.54, end: 4.62 },
+  'baby-blue-chrome-dance.webm': { start: 1.71, end: 4.58 },
+  'goth-y2k-dance.webm': { start: 1.17, end: 4.25 },
 };
 let danceRoomTier = ''; let danceRoomLastClip = '';
 function danceRoomPickClip(bpm) {
-  // v5.5.19: a V-pin saved against the retired dance.webm follows the
-  // dance to its v3 WebP replacement.
-  if (prefs.danceRoomClip === '../dance.webm') prefs.danceRoomClip = '../dance-anim.webp';
+  // Pins saved against retired dance clips follow the dance to its
+  // current fluid-video form (v5.5.22; dance.webm → v3 WebP → fluid).
+  if (prefs.danceRoomClip === '../dance.webm'
+      || prefs.danceRoomClip === '../dance-anim.webp') {
+    prefs.danceRoomClip = '../dance-fluid.webm';
+  }
   const tier = bpm < 90 ? 'slow' : (bpm <= 125 ? 'mid' : 'fast');
   if (prefs.danceRoomClip !== 'auto') return { tier, clip: prefs.danceRoomClip };
   const pool = DANCE_TIERS[tier] || DANCE_TIERS.mid;
@@ -519,10 +555,9 @@ function danceRoomOnMusic(e) {
   const bpm = e.bpm || 120;
   const { tier, clip } = danceRoomPickClip(bpm);
   const want = sceneSrc(clip);
-  // v5.5.19: .webp dance clips play on the <img> overlay (frame timing
-  // is baked at 12fps; no playbackRate for images — the room's glow and
-  // the pet's BPM bounce carry the tempo). Video clips keep the old
-  // path (Studio assignments can still land here as files).
+  // .webp dance clips (Studio assignments) play on the <img> overlay;
+  // the built-in dance is a video since v5.5.22 and takes the video
+  // path below (loop + playbackRate by BPM tier).
   if (/\.webp$/i.test(clip)) {
     if (!ovImg) return;
     if (tier !== danceRoomTier || danceRoomLastClip !== clip) {
@@ -584,7 +619,7 @@ document.addEventListener('keydown', (e) => {
       break;
     case 't': case 'T': cycleSleepTimer(); break;
     case 'v': case 'V': {
-      const opts = ['auto', '../dance-anim.webp'];
+      const opts = ['auto', '../dance-fluid.webm'];
       const i = opts.indexOf(prefs.danceRoomClip);
       prefs.danceRoomClip = opts[(i + 1) % opts.length]; savePrefs();
       flashHint(prefs.danceRoomClip === 'auto'

@@ -56,9 +56,10 @@ def split_sentences(text, limit=240):
 def normalize_wav(path):
     """Loudness-normalize a generated line in place (v5.5.19).
 
-    XTTS output runs hot — Coffee: "loud as hell". Target RMS -20 dBFS
-    with a ~-1.5 dBFS peak ceiling, applied to every generated line
-    before the result is reported (so cached lines are normalized too).
+    XTTS output runs hot — Coffee: "loud as hell" (twice, even after the
+    -20 target). v5.5.22: target RMS -24 dBFS with a ~-1.5 dBFS peak
+    ceiling, applied to every generated line before the result is
+    reported (so cached lines are normalized too).
     16-bit PCM only; anything else is left untouched. Never raises."""
     try:
         import array
@@ -84,7 +85,7 @@ def normalize_wav(path):
         if peak == 0:
             return
         rms = math.sqrt(sumsq / len(samples))
-        gain = (32767.0 * 0.10) / rms if rms > 0 else 1.0   # -20 dBFS RMS
+        gain = (32767.0 * 0.0631) / rms if rms > 0 else 1.0  # -24 dBFS RMS
         gain = min(gain, (32767.0 * 0.84) / peak)           # peak ceiling
         if abs(gain - 1.0) < 0.02:
             return

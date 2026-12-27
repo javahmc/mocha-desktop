@@ -32,15 +32,15 @@ ok(studio.IDLE_TIER_WEIGHTS.common === 70
 const pool0 = studio.idlePoolStatus({});
 const byTier = Object.fromEntries(pool0.map((t) => [t.tier, t]));
 ok(byTier.common.entries.length === 2 && !byTier.common.empty,
-  'common tier ships with sway + stretch');
-ok(byTier.uncommon.entries.length === 0 && byTier.uncommon.empty === true,
-  'uncommon tier honestly EMPTY at ship');
-ok(byTier.rare.entries.length === 2 && !byTier.rare.empty,
-  'rare tier ships with dance burst + eating overlay');
+  'common tier ships with calm + stretch+yawn video idles (v5.5.22)');
+ok(byTier.uncommon.entries.length === 1 && byTier.uncommon.empty === false,
+  'uncommon tier ships with the playful video idle (v5.5.22)');
+ok(byTier.rare.entries.length === 4 && !byTier.rare.empty,
+  'rare tier ships with coffee sip + fries video + dance burst + cat parade overlay (eating overlay retired)');
 const pool1 = studio.idlePoolStatus({ 'idle-uncommon': { file: 'C:/clips/yawn.webm' } });
 const unc1 = Object.fromEntries(pool1.map((t) => [t.tier, t])).uncommon;
-ok(unc1.entries.length === 1 && unc1.empty === false
-  && unc1.entries[0].kind === 'studio', 'Studio assignment fills the uncommon tier');
+ok(unc1.entries.length === 2 && unc1.empty === false
+  && unc1.entries[1].kind === 'studio', 'Studio assignment joins the uncommon tier');
 
 /* ---------------- renderer picker (extracted, eval'd) ---------------- */
 console.log('renderer picker (extracted from renderer.js)');
@@ -61,12 +61,14 @@ const factory = new Function('clipAssignments', `
 const eng = factory({});
 eng.rebuildIdlePool();
 const rp = eng.getPool();
-ok(rp.common.length === 2 && rp.uncommon.length === 0 && rp.rare.length === 3,
-  'renderer pool mirrors built-ins (common 2, uncommon 0, rare 3)');
+ok(rp.common.length === 2 && rp.uncommon.length === 1 && rp.rare.length === 4,
+  'renderer pool mirrors built-ins (common 2, uncommon 1, rare 4)');
 // Deterministic RNG: cycle rolls through [0,1).
 function cycler() { let x = 0; return () => { x = (x + 0.0137) % 1; return x; }; }
 const rng = cycler();
 const counts = { common: 0, uncommon: 0, rare: 0 };
+const tierOf = {};
+for (const t of ['common', 'uncommon', 'rare']) for (const e of rp[t]) tierOf[e.id] = t;
 let lastId = '';
 let repeatViolations = 0;
 const N = 4000;
@@ -75,17 +77,34 @@ for (let i = 0; i < N; i++) {
   assert(e, 'pick never null while tiers non-empty');
   if (e.id === lastId) repeatViolations++;
   lastId = e.id; eng.setLast(e.id);
-  if (e.id.startsWith('builtin-sway') || e.id.startsWith('builtin-stretch')) counts.common++;
-  else counts.rare++;
+  counts[tierOf[e.id] || 'rare']++;
 }
-ok(counts.uncommon === 0, 'empty uncommon tier never picked');
 const rareShare = counts.rare / N;
 ok(rareShare > 0.04 && rareShare < 0.14,
-  'rare share ≈ 8/(70+8) ≈ 10% (got ' + (rareShare * 100).toFixed(1) + '%)');
+  'rare share ≈ 8% of tier weight (got ' + (rareShare * 100).toFixed(1) + '%)');
+const uncommonShare = counts.uncommon / N;
+ok(uncommonShare > 0.15 && uncommonShare < 0.30,
+  'uncommon share ≈ 22% of tier weight (got ' + (uncommonShare * 100).toFixed(1) + '%)');
 const commonShare = counts.common / N;
-ok(commonShare > 0.85 && commonShare < 0.94,
-  'common share ≈ 90% of non-empty weight (got ' + (commonShare * 100).toFixed(1) + '%)');
-ok(repeatViolations === 0, 'no immediate repeats over ' + N + ' picks');
+ok(commonShare > 0.60 && commonShare < 0.80,
+  'common share ≈ 70% of tier weight (got ' + (commonShare * 100).toFixed(1) + '%)');
+// Repeats are only possible when the repeated entry is the SOLE
+// entry of its tier (uncommon = playful only since v5.5.22): the
+// picker filters lastId within any tier that offers a choice, and
+// deflecting single-entry tiers would skew Coffee's 70/22/8 weights.
+const soleEntries = new Set(Object.values(rp).filter((arr) => arr.length === 1).map((arr) => arr[0].id));
+let hardRepeats = 0;
+{
+  let prev = '';
+  const rng3 = cycler();
+  for (let i = 0; i < N; i++) {
+    const e = eng.pickIdleEntry(rng3);
+    eng.setLast(e.id);
+    if (e.id === prev && !soleEntries.has(e.id)) hardRepeats++;
+    prev = e.id;
+  }
+}
+ok(hardRepeats === 0, 'no immediate repeats except sole-entry tiers over ' + N + ' picks');
 // Studio entry favoured 2:1 inside its tier.
 const eng2 = factory({ 'idle-common': { file: 'C:/clips/custom.webm' } });
 eng2.rebuildIdlePool();
@@ -97,10 +116,11 @@ for (let i = 0; i < M; i++) {
   eng2.setLast(e.id);
   if (e.id === 'studio-common') studioPicks++;
 }
-// Common tier is picked ~90% of the time; within it the studio entry has
-// weight 2 of 4 total, minus no-repeat suppression → expect ~30-50%.
+// Common tier is picked ~70% of the time (three live tiers since
+// v5.5.22); within it the studio entry has weight 2 of 4 total, minus
+// no-repeat suppression → expect ~15-30% of all picks.
 const studioShare = studioPicks / M;
-ok(studioShare > 0.25 && studioShare < 0.55,
+ok(studioShare > 0.12 && studioShare < 0.35,
   'studio entry favoured inside tier (share ' + (studioShare * 100).toFixed(1) + '%)');
 
 /* ---------------- engine gates + wiring (static) ---------------- */
@@ -123,8 +143,8 @@ ok(/v\.loop = false/.test(rsrc), 'idle clips play one-shot (loop off)');
 ok(/addEventListener\('ended'/.test(rsrc), 'clip end returns her to rest');
 ok(/window\.mocha\.on\('mocha:idle-anim-config', applyIdleAnimConfig\)/.test(rsrc),
   'renderer applies live tray config');
-ok(/MochaIdeasR\.doEat/.test(rsrc) && /MochaGremlin\.catParade/.test(rsrc),
-  'rare overlays wired (eat + cat parade peek)');
+ok(/MochaGremlin\.catParade/.test(rsrc) && !/builtin-eat/.test(rsrc),
+  'rare overlay wired (cat parade peek; eating overlay retired v5.5.21)');
 
 const main = read('main.js');
 ok(/idleAnimEnabled: true/.test(main) && /idleAnimMinSec: 20/.test(main)
@@ -189,18 +209,19 @@ ok(!/radial-gradient\(circle/.test(baseConfetti) && /radial-gradient\(ellipse/.t
 console.log('walk cycle (static)');
 ok(/id="walk-cycle"/.test(read('renderer/index.html')), 'walk-cycle img in stage markup');
 ok(/assetUrl\('walk-anim\.webp'\)/.test(rsrc), 'renderer loads walk-anim.webp');
-ok(/showEl = \(want && want\.dataset\.ok === '1'\) \? want/.test(rsrc),
-  'cycle shows only while walking and only if its art loaded');
+ok(/cands\.find\(\(el\) => el && el\.dataset\.ok === '1'\)/.test(rsrc)
+  && /assetUrl\('walk-video\.webp'\)|assetUrl\('walk-video\.webm'\)/.test(rsrc),
+  'cycle shows only while walking and only if its art loaded (video walk primary v5.5.21+)');
 ok(/#stage\.walking #still/.test(styles) && !/@keyframes walkbob/.test(styles),
   'walkbob CSS replaced by the real frames');
-ok(/#stage\.flipped #walk-cycle, #stage\.flipped #skip-cycle \{ transform: scaleX\(-1\); \}/.test(styles),
-  'walk cycle mirrors when walking left');
+ok(/#stage\.flipped #walk-cycle, #stage\.flipped #skip-cycle, #stage\.flipped #walk-cycle-video \{ transform: scaleX\(-1\); \}/.test(styles),
+  'walk cycle mirrors when walking left (img + video)');
 ok(/no-walk-art/.test(rsrc) && /no-walk-art/.test(styles),
   'missing walk art falls back to the still (no invisible Mocha)');
 ok(/id="skip-cycle"/.test(read('renderer/index.html')), 'skip-cycle img in stage markup');
 ok(/assetUrl\('skip-anim\.webp'\)/.test(rsrc), 'renderer loads skip-anim.webp (v2)');
-ok(/moveType === 'skip' \? skipEl : walkEl/.test(rsrc),
-  'renderer shows the cycle main picked, with cross-fallback');
+ok(/moveType === 'skip'\s*\? \[skipEl, walkVid, walkEl\] : \[walkVid, walkEl, skipEl\]/.test(rsrc),
+  'renderer shows the cycle main picked, with cross-fallback (video walk first)');
 ok(/moveType: moveType \|\| 'walk'/.test(main), 'main sends moveType with walking state');
 ok(/skipChance = \{ calm: 0\.08, normal: 0\.22, feral: 0\.45 \}/.test(main),
   'skip pick weighted by mischief tier (rarer than walk)');

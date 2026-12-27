@@ -14,7 +14,8 @@ const root = path.join(__dirname, '..');
 const packDir = path.join(root, 'assets-pack');
 const assetsDir = path.join(root, 'assets');
 const required = ['tray.png', 'mocha-still.webp', 'legs.webp', 'idle.webm',
-  'waking.webm', 'working.webm', 'making.webm', 'milestone.webm', 'dance.webm'];
+  'waking.webm', 'working.webm', 'making.webm', 'milestone.webm', 'dance.webm',
+  'dance-fluid.webm'];
 
 if (required.every((x) => fs.existsSync(path.join(assetsDir, x)) &&
     fs.statSync(path.join(assetsDir, x)).size > 0)) {
