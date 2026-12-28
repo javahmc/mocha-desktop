@@ -338,6 +338,14 @@ const ASSET_SCALE = {
   'lavender-mini-dance.webm': 1.0328, 'lavender-mini-dance-intro.webm': 1.0328, 'lavender-mini-dance-groove.webm': 1.0328,
   'pink-satin-dance.webm': 1.1286, 'pink-satin-dance-intro.webm': 1.1286, 'pink-satin-dance-groove.webm': 1.1286,
   'y2k-baddie-dance.webm': 1.0372, 'y2k-baddie-dance-intro.webm': 1.0372, 'y2k-baddie-dance-groove.webm': 1.0372,
+  // v6.2.2: the rest of the Grok batch needs no factor — the v6.1.0
+  // encodes themselves land on the 0.9602 dance target (siblings
+  // measure maxH 0.9606–0.9647, libvpx decode). The Grok 5 v2 re-cut
+  // was keyed faithfully from the source clip instead and measures
+  // maxH 1.0000, so this family takes the normalization as a factor:
+  // 0.9602 / 1.0000. Without it Grok 5 alone would present ~4% larger
+  // than every other dance — the size pop this table exists to kill.
+  'grok-dance-5.webm': 0.9602, 'grok-dance-5-intro.webm': 0.9602, 'grok-dance-5-groove.webm': 0.9602,
 };
 function applyAssetScale(el, file) {
   if (!el) return;
