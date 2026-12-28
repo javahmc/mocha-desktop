@@ -35,6 +35,9 @@
  *   start(source?)        'system' | 'mic' | 'manual' | 'external'
  *   stop()                release capture, ease back to idle
  *   setSource(source)     switch + start
+ *   setDanceEnabled(b)    v6.2.1: gate the full DANCE only. The ears and
+ *                         the BPM bounce keep running either way — turning
+ *                         dance off never stops her bouncing to a beat.
  *   setSensitivity(0..1)  onset threshold + dance amplitude (persisted)
  *   setManualBpm(bpm|null)  manual metronome tempo (persisted); null clears
  *   tapTempo()            tap along; returns estimated BPM or null
@@ -60,9 +63,11 @@
  *   onDanceStart() / onDanceStop()  switch to milestone clip / back to rest
  *   onConfetti(detail)  custom confetti; omit for the built-in burst
  *   onBeat/onDrop/onEnergy/onError/onStateChange  callbacks (mirror events)
- *   onConfigChange(patch)  persist {musicEnabled, musicSource,
- *                 musicSensitivity, musicManualBpm}
+ *   onConfigChange(patch)  persist {musicEnabled (= DANCE enabled since
+ *                 v6.2.1 — listening/bounce are not governed by it),
+ *                 musicSource, musicSensitivity, musicManualBpm}
  *   sensitivity, manualBpm, source, autoStart  restored config values
+ *   danceEnabled  restored dance toggle (default true)
  *   builtinConfetti (default true), reducedMotion (default: media query)
  */
 (function () {
@@ -172,6 +177,10 @@
     tiltSign: 1,
 
     dancing: false,           // music present + not busy (transform active)
+    danceEnabled: true,       // v6.2.1: the persisted "dance" toggle. Gates
+                              // ONLY the full dance (clip + dance state);
+                              // beat detection and the host bounce ignore it.
+    bounceOnly: false,        // derived per-frame: bouncing, dance off
     musicScore: 0,            // classifier score 0..1
     tonal: 0,                 // smoothed harmonic/tonal energy 0..1
     classification: 'quiet',  // quiet | sound | music
@@ -252,7 +261,11 @@
     if (typeof S.opts.onConfigChange !== 'function') return;
     try {
       S.opts.onConfigChange({
-        musicEnabled: S.running,
+        // v6.2.1: musicEnabled persists the DANCE toggle, not whether the
+        // module happens to be running. Start/stop are session events
+        // (panel source, perf mode, privacy pause) and must not flip the
+        // persisted dance preference.
+        musicEnabled: S.danceEnabled,
         musicSource: S.mode === 'external' ? S.source : (S.mode === 'off' ? S.source : S.mode),
         musicSensitivity: S.sensitivity,
         musicManualBpm: S.manualBpm,
@@ -322,6 +335,7 @@
       S.manualBpm = clamp(Math.round(S.opts.manualBpm), BPM_MIN, BPM_MAX);
     }
     if (S.opts.source) S.source = S.opts.source;
+    if (typeof S.opts.danceEnabled === 'boolean') S.danceEnabled = S.opts.danceEnabled;
     const host = S.opts.container;
     if (host && host.classList) host.classList.add('mocha-music-host');
     if (S.opts.panelEl && S.panel.el !== S.opts.panelEl) buildPanel(S.opts.panelEl);
@@ -409,7 +423,7 @@
       ? S.error.message
       : !S.running
         ? 'Off — pick a source and put a song on.'
-        : (st.dancing ? 'Dancing' : 'Listening')
+        : (st.dancing ? 'Dancing' : st.bouncing ? 'Bouncing (dance off)' : 'Listening')
           + (st.bpm ? ' · ' + Math.round(st.bpm) + ' BPM' : ' · finding the beat…')
           + ' · energy ' + Math.round(st.energy * 100) + '%';
   }
@@ -967,11 +981,14 @@
       S.musicConfirmed = S.running;
     }
     const busy = isBusy();
-    const desired = S.running && S.musicConfirmed && !busy;
+    // v6.2.1: the dance toggle gates ONLY this escalation. Beat detection
+    // (and therefore the bounce in renderDance) runs regardless.
+    const desired = S.running && S.danceEnabled && S.musicConfirmed && !busy;
     S.lastTrigger = !S.running ? 'capture off'
       : S.classification === 'quiet' ? 'quiet — no audio level heard (check loopback/output device)'
       : !S.musicConfirmed ? `hearing sound, classifier ${S.classification} score ${S.musicScore.toFixed(2)} (need ${scoreThreshold().toFixed(2)}), conf ${S.bpmConfidence.toFixed(2)}, tonal ${S.tonal.toFixed(2)}`
       : busy ? 'music confirmed but busy (typing/pending/drag/walking/manual)'
+      : !S.danceEnabled ? 'music confirmed — dance off, bouncing only ♪'
       : 'music confirmed — dancing ♪';
     if (desired && !S.dancing) {
       S.dancing = true;
@@ -1029,6 +1046,7 @@
     S.danceLevel = 0;
     S.bounce = 0;
     S.bounceVel = 0;
+    S.bounceOnly = false;
     S.transformDirty = false;
     void reason;
   }
@@ -1041,8 +1059,15 @@
     // no clip switch, no full dance.
     const swayTarget = (!S.dancing && S.classification === 'sound' && !isBusy()) ? 0.16 : 0;
     S.swayLevel = lerp(S.swayLevel, swayTarget, 1 - Math.exp(-dt / 0.5));
-    let target = S.dancing ? 1 : S.swayLevel;
-    if (S.dancing && (S.mode === 'system' || S.mode === 'mic') && S.lastLoudAt) {
+    // v6.2.1 bounce-only mode: dance toggle OFF but music confirmed — the
+    // host bounce rides the beat at full level (beat-spring impulses in
+    // handleBeat scale with danceLevel, so the bounce lands exactly as it
+    // does while dancing), but S.dancing stays false, so the dance clip,
+    // drop confetti and genre quips never engage.
+    const bounceOnly = !S.danceEnabled && S.musicConfirmed && !isBusy();
+    S.bounceOnly = bounceOnly;
+    let target = S.dancing ? 1 : (bounceOnly ? 1 : S.swayLevel);
+    if ((S.dancing || bounceOnly) && (S.mode === 'system' || S.mode === 'mic') && S.lastLoudAt) {
       const quietFor = t - S.lastLoudAt;
       if (quietFor > 1500) target *= clamp(1 - (quietFor - 1500) / 2500, 0, 1);
     }
@@ -1181,6 +1206,17 @@
 
   /* ---------------- public setters ---------------- */
 
+  // v6.2.1: flip the full-dance gate without touching capture. Turning
+  // dance off mid-dance winds the clip down through updateDanceState's
+  // normal path (dance state clears, clip returns to rest on the usual
+  // ~2.5 s rule); the bounce is driven by beat detection and never stops.
+  function setDanceEnabled(enabled, setOpts) {
+    S.danceEnabled = !!enabled;
+    if (!setOpts || setOpts.persist !== false) configChanged();
+    emitState();
+    return getState();
+  }
+
   function setSensitivity(value) {
     S.sensitivity = clamp(Number(value) || 0, 0, 1);
     syncPanel();
@@ -1283,6 +1319,8 @@
       mode: S.mode,
       source: S.source,
       dancing: S.dancing,
+      danceEnabled: S.danceEnabled,
+      bouncing: !!S.bounceOnly,
       danceTier: S.danceTier,
       clipDancing: S.clipDancing,
       classification: S.classification,
@@ -1339,6 +1377,7 @@
     start,
     stop,
     setSource: (source) => start(source),
+    setDanceEnabled,
     setSensitivity,
     setManualBpm,
     tapTempo,

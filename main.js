@@ -229,6 +229,8 @@ const DEFAULT_CONFIG = {
   ambientDisplayId: 0,           // 0 = primary display
   ambientScene: 'cheeks',        // last ambient scene id
   // v4 music-reactive dancing (#1 priority, Coffee 2026-12-26)
+  // v6.2.1: musicEnabled is the DANCE gate only — her ears + the BPM
+  // bounce run regardless; tray Ctrl+Shift+D flips dancing.
   musicEnabled: true,
   autoInstallOnQuit: true,
   fullBody: true,               // v5.2: whole body incl. legs/platforms visible (no perch crop)      // v5.2 auto-update installs on quit (tray toggle)            // dance on boot; tray Ctrl+Shift+D toggles
@@ -1677,9 +1679,11 @@ function buildMenu() {
       label: 'Dance to music ♪ (auto-detect)',
       submenu: [
         {
-          label: musicState.running ? 'Dancing: ON (click to stop)' : 'Dance to music',
+          label: config.musicEnabled !== false
+            ? 'Dancing: ON (click for bounce only)'
+            : 'Dancing: OFF — bounce only (click to dance)',
           type: 'checkbox',
-          checked: !!musicState.running,
+          checked: config.musicEnabled !== false,
           accelerator: 'Ctrl+Shift+D',
           click: toggleMusicDance,
         },
@@ -2839,7 +2843,10 @@ function privacySnapshot() {
       { name: '🎵 Music audio analysis (dancing)',
         enabled: !paused && config.musicEnabled !== false && !!musicState.running,
         live: !paused && !!musicState.running,
-        detail: 'System audio analysed locally for beats/BPM. Never recorded, stored, or transmitted.',
+        detail: 'System audio analysed locally for beats/BPM. Never recorded, stored, or transmitted.'
+          + (config.musicEnabled === false
+            ? ' Dancing is off — she still bounces to the beat; use the master pause to stop analysis entirely.'
+            : ''),
         toggleKey: 'musicEnabled' },
       { name: '🎮 Game commentary capture',
         enabled: !paused && !!config.gameCommentaryEnabled,
@@ -2935,7 +2942,15 @@ function setPrivacyToggle(key, value) {
       ambientWin.webContents.send('mocha:face-toggle');
     }
   }
-  if (key === 'musicEnabled' && !value) sendRaw('mocha:music', { action: 'stop', persist: false });
+  if (key === 'musicEnabled') {
+    // v6.2.1: this toggle gates DANCING only (config was already saved
+    // above). Turning it off keeps her listening + bouncing; the master
+    // pause is the hard stop for audio analysis.
+    if (value && !musicState.running) {
+      sendRaw('mocha:music', { action: 'start', value: config.musicSource || 'system', persist: false });
+    }
+    sendRaw('mocha:music', { action: 'dance', value: !!value, persist: false });
+  }
   if (key === 'gameCommentaryEnabled') {
     gameCommentary.refresh();
     if (value && !sensorsPaused()) { gameCommentary.start(); startForegroundPolling(); }
@@ -2988,7 +3003,10 @@ function exitPerfMode() {
   if (!perfActive) return;
   perfActive = false;
   sendRaw('mocha:perf-mode', { active: false });
-  if (perfMusicWasRunning && config.musicEnabled !== false && !sensorsPaused()) {
+  // v6.2.1: restart listening whenever she was listening before perf
+  // mode — the dance toggle no longer gates this, or bounce-only users
+  // would silently lose the bounce after every gaming session.
+  if (perfMusicWasRunning && !sensorsPaused()) {
     sendRaw('mocha:music', { action: 'start', value: config.musicSource || 'system', persist: false });
   }
   perfMusicWasRunning = false;
@@ -3195,12 +3213,20 @@ function installMusicCapture() {
 }
 
 function toggleMusicDance() {
-  if (musicState.running) {
-    send('mocha:music', { action: 'stop' });
-  } else {
-    showPet();
-    send('mocha:music', { action: 'start', value: config.musicSource || 'system' });
+  // v6.2.1: the tray toggle flips DANCING only. Her ears stay on either
+  // way — with dance off she keeps bouncing to the beat (Coffee's rule:
+  // "if i turn dance off, she still bounces to sound"). The persisted
+  // musicEnabled flag is the dance gate now; capture start/stop is a
+  // session concern (panel source, perf mode, privacy master pause).
+  const danceOn = config.musicEnabled === false;
+  config.musicEnabled = danceOn;
+  saveConfig();
+  showPet();
+  if (!musicState.running) {
+    send('mocha:music', { action: 'start', value: config.musicSource || 'system', persist: false });
   }
+  send('mocha:music', { action: 'dance', value: danceOn, persist: false });
+  refreshTrayMenu();
 }
 
 /* ---------- v4 desktop gremlin: foreground window + movement IPC ---------- */

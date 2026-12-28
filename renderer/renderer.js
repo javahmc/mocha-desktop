@@ -2590,6 +2590,7 @@ function initMusic(music) {
     onStateChange: (st) => window.mocha.musicReport({
       running: st.running, mode: st.mode, dancing: st.dancing, bpm: st.bpm,
       debug: { energy: st.energy, bass: st.bass, classification: st.classification,
+        danceEnabled: st.danceEnabled, bouncing: st.bouncing,
         musicScore: st.musicScore, tonal: st.tonal, bpmConfidence: st.bpmConfidence,
         danceTier: st.danceTier, clipDancing: st.clipDancing, sensitivity: st.sensitivity,
         audioContextState: st.audioContextState, error: st.error,
@@ -2599,7 +2600,11 @@ function initMusic(music) {
     sensitivity: music.sensitivity,
     manualBpm: music.manualBpm,
     source: music.source,
-    autoStart: music.enabled !== false,
+    // v6.2.1: her ears come up at boot regardless of the dance toggle —
+    // the persisted switch (music.enabled) now gates DANCING only, and
+    // the bounce must work even when dancing is off.
+    danceEnabled: music.enabled !== false,
+    autoStart: true,
   });
   window.addEventListener('mocha:drop', () => {
     speakMocha('musicDrop');
@@ -2615,6 +2620,7 @@ window.mocha.on('mocha:music', ({ action, value, persist }) => {
   if (!window.MochaMusic) return;
   if (action === 'start') window.MochaMusic.start(value, { persist: persist !== false });
   else if (action === 'stop') window.MochaMusic.stop({ persist: persist !== false });
+  else if (action === 'dance') window.MochaMusic.setDanceEnabled(!!value, { persist: persist !== false });
   else if (action === 'sensitivity') window.MochaMusic.setSensitivity(value);
   else if (action === 'panel') window.MochaMusic.togglePanel();
 });
