@@ -98,10 +98,19 @@
 
           <div class="row">
             <button id="enqueue-btn" type="button" class="primary">＋ Queue animation</button>
+            <button id="import-btn" type="button" class="ghost">⇩ Import video…</button>
           </div>
           <p class="fine">
             Queuing is instant — rendering happens in the background (or
             overnight, below). You can queue a whole batch and walk away.
+          </p>
+          <p class="fine">
+            Already made a clip somewhere else — Viggle, Grok, another
+            tool? <strong>Import video…</strong> brings the file (.mp4,
+            .webm, .mov) straight into your library below: transparent
+            WebMs pass through as-is, anything else gets keyed like a
+            render, and it can be assigned to any state. No ComfyUI
+            needed.
           </p>
         </section>
 
@@ -193,6 +202,8 @@
       <p class="fine">
         Hover or click a clip to preview it. Approve the keepers, reject the
         cursed ones, and assign a clip to a state to put it on your desktop.
+        Imported clips live here too — they're badged, and Reject deletes
+        them like any render.
       </p>
       <div id="history-list" class="gallery"></div>
     </section>

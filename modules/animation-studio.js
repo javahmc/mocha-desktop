@@ -39,6 +39,10 @@
  *
  * Storage under <userData>/animations/: queue.json, history.json,
  * assignments.json, clips/ (rendered outputs), refs/ (copied references).
+ * v6.2.0: importFile()/importClip() bring externally made clips (Viggle,
+ * Grok, …) into the same clips/ + history pipeline with source 'import' —
+ * alpha WebMs pass through (decode-verified), opaque files go through
+ * the same chromakey path as renders, failures land flagged, never lost.
  * A job left 'rendering' by a crash/quit is reloaded as 'interrupted' and
  * is automatically eligible again (front of queue) when the gate opens.
  *
@@ -382,6 +386,27 @@ function buildNegative(job) {
       'background shadows, green clothing, green hair, green skin tint';
   }
   return n;
+}
+
+/* ------------------------- import (v6.2.0) ----------------------------- */
+/* Coffee makes clips outside the Studio now (Viggle motion transfer,
+ * Grok, other tools). Import brings a finished video file into the same
+ * library/assignment pipeline as a render: copied into clips/, keyed or
+ * alpha-passed-through, and registered as a history entry with
+ * source 'import'. */
+const IMPORT_EXTS = ['.mp4', '.webm', '.mov'];
+/* A WebM whose decoded alpha plane is at least this transparent counts
+ * as carrying real alpha (pass it through untouched). A keyed result
+ * whose transparent share lands outside [MIN, MAX] is a garbage key
+ * (nothing keyed, or everything keyed) and is flagged, never trusted. */
+const ALPHA_MIN_SHARE = 0.02;
+const ALPHA_MAX_SHARE = 0.98;
+function importDecision(ext, alphaShare) {
+  if (String(ext || '').toLowerCase() === '.webm' &&
+      alphaShare != null && alphaShare >= ALPHA_MIN_SHARE) {
+    return 'passthrough';
+  }
+  return 'key';
 }
 
 function normJobDims(job) {
@@ -1431,6 +1456,7 @@ function createAnimationStudio(opts) {
     const files = new Set();
     if (job && job.outputFile) files.add(job.outputFile);
     if (entry && entry.outputFile) files.add(entry.outputFile);
+    if (entry && entry.importCopy) files.add(entry.importCopy);
     for (const f of Array.from(files)) {
       files.add(f.replace(/(\.[^.]+)$/, '-alpha.webm'));
     }
@@ -1492,6 +1518,32 @@ function createAnimationStudio(opts) {
     });
   }
 
+  function measureAlphaShare(file) {
+    // Decode the alpha plane and measure the transparent share. The
+    // decoder is FORCED to libvpx-vp9: ffmpeg's native VP9 decoder
+    // ignores WebM alpha side-data and synthesises a fully opaque
+    // plane, which would make every alpha WebM look opaque.
+    // Resolves null when the file has no alpha plane / ffmpeg fails.
+    if (!ffmpegPath) return Promise.resolve(null);
+    return new Promise((resolve) => {
+      try {
+        execFile(ffmpegPath, [
+          '-c:v', 'libvpx-vp9', '-i', file,
+          '-vf', 'alphaextract', '-frames:v', '16',
+          '-f', 'rawvideo', '-pix_fmt', 'gray', '-',
+        ], { timeout: 120000, maxBuffer: 512 * 1024 * 1024, encoding: 'buffer' },
+        (err, stdout) => {
+          if (err || !stdout || !stdout.length) return resolve(null);
+          let transparent = 0;
+          for (let i = 0; i < stdout.length; i++) {
+            if (stdout[i] < 128) transparent += 1;
+          }
+          resolve(transparent / stdout.length);
+        });
+      } catch (_) { resolve(null); }
+    });
+  }
+
   async function assign(state, jobIdOrFile) {
     if (!STUDIO_STATES.includes(state)) {
       return { ok: false, error: 'unknown state: ' + state };
@@ -1531,6 +1583,10 @@ function createAnimationStudio(opts) {
     } else if (/-alpha\.webm$/i.test(sourceFile)) {
       keyed = true;
     }
+    // Imported clips arrive pre-keyed (alpha pass-through or import-time
+    // keying); the entry's verdict stands even when the file name does
+    // not carry the -alpha.webm suffix (pass-through keeps its name).
+    if (entry && entry.keyed === true) { keyed = true; blend = 'normal'; }
     const assignment = {
       file, path: file,           // renderer reads entry.file || entry.path
       sourceFile,
@@ -1654,11 +1710,107 @@ function createAnimationStudio(opts) {
     return { ok: true, path: dest, referenceImage: dest };
   }
 
+  /* ------------------------------ import ------------------------------- */
+  async function importFile(srcPath) {
+    const picked = String(srcPath || '');
+    const ext = path.extname(picked).toLowerCase();
+    if (!IMPORT_EXTS.includes(ext)) {
+      return { ok: false, error: 'Not a video the Studio can import — pick an .mp4, .webm or .mov file.' };
+    }
+    if (!fs.existsSync(picked)) {
+      return { ok: false, error: 'file not found: ' + picked };
+    }
+    ensureDirs();
+    const id = 'import-' + now().toString(36) + '-' +
+      crypto.randomBytes(3).toString('hex');
+    const originalName = path.basename(picked);
+    const rawBase = path.basename(picked, path.extname(picked))
+      .replace(/[^\w.\-]+/g, '_').slice(0, 60) || 'clip';
+    // The id prefix makes the stored name collision-safe even when the
+    // same file is imported twice.
+    const stored = path.join(clipsDir(), id + '-' + rawBase + ext);
+    try {
+      fs.copyFileSync(picked, stored);
+    } catch (e) {
+      return { ok: false, error: 'Could not copy the file in: ' + ((e && e.message) || e) };
+    }
+    // Same post-processing a render gets: alpha pass-through when the
+    // file already carries real alpha, otherwise the Studio chromakey
+    // path on the configured key colour — decode-verified either way.
+    // A failed/garbage key never blocks the import; the clip lands
+    // flagged, and an unkeyed import keeps keyBackground so assign()
+    // retries keying exactly like it does for a render.
+    let file = stored;
+    let keyed = false;
+    let keyStatus = 'unkeyed';
+    let alphaShare = null;
+    const hasFfmpeg = await probeFfmpeg();
+    if (!hasFfmpeg) {
+      keyStatus = 'no-ffmpeg';
+    } else {
+      if (ext === '.webm') {
+        alphaShare = await measureAlphaShare(stored);
+        if (importDecision(ext, alphaShare) === 'passthrough') {
+          keyed = true;
+          keyStatus = 'alpha';
+        }
+      }
+      if (!keyed) {
+        const alphaFile = await keyToAlpha(stored, cfg().studioKeyColor);
+        if (alphaFile) {
+          const share = await measureAlphaShare(alphaFile);
+          if (share != null && share >= ALPHA_MIN_SHARE &&
+              share <= ALPHA_MAX_SHARE) {
+            file = alphaFile;
+            keyed = true;
+            keyStatus = 'keyed';
+            alphaShare = share;
+          } else {
+            keyStatus = 'key-failed';
+            try { fs.unlinkSync(alphaFile); } catch (_) { /* keep copy */ }
+          }
+        } else {
+          keyStatus = 'key-failed';
+        }
+      }
+    }
+    const stamp = new Date(now()).toISOString();
+    const entry = {
+      id, jobId: id, state: 'custom',
+      prompt: 'Imported clip — ' + originalName,
+      negativePrompt: '', backend: 'import', preset: null, seed: null,
+      keyBackground: !keyed, keyColor: cfg().studioKeyColor,
+      source: 'import', originalName, importCopy: stored,
+      outputFile: file, file,
+      keyed, keyStatus, alphaShare,
+      createdAt: stamp, finishedAt: stamp,
+      approved: false, rejected: false, assignedState: null,
+    };
+    history.unshift(entry);
+    persistHistory();
+    // The Studio window refreshes its gallery on finished progress
+    // events; an import is instantly finished.
+    try { send('mocha:studio-progress', { id, status: 'done', imported: true }); } catch (_) {}
+    sayThrottled('New clip imported into the Animation Studio ☕️ ' +
+      'Assign it to a state when you are ready.', true);
+    return { ok: true, entry: clone(entry) };
+  }
+
+  async function importClip(hooks) {
+    const pick = hooks && hooks.pickImportFile;
+    if (typeof pick !== 'function') {
+      return { ok: false, error: 'No import picker wired by parent.' };
+    }
+    const picked = await pick();
+    if (!picked) return { ok: false, cancelled: true };
+    return importFile(picked);
+  }
+
   return {
     start, stop, tick, pump,
     enqueue, enqueuePresets, cancel, requeue, pause, resume, runNow,
     detect, getStatus, snapshot, saveConfig,
-    approve, reject, assign, pickReference,
+    approve, reject, assign, pickReference, importClip, importFile,
     listQueue: () => clone(jobs),
     listHistory: () => clone(history),
     getAssignments: () => clone(assignments),
@@ -1711,6 +1863,7 @@ function registerAnimationStudioIpc(ipcMain, studio, hooks) {
     return { ok: typeof h.openFolder === 'function', path: dir };
   });
   handle('mocha:studio-pick-reference', () => studio.pickReference(h));
+  handle('mocha:studio-import', () => studio.importClip(h));
 }
 
 module.exports = {
@@ -1733,4 +1886,8 @@ module.exports = {
   MODELS,
   buildPrompt,
   buildNegative,
+  IMPORT_EXTS,
+  ALPHA_MIN_SHARE,
+  ALPHA_MAX_SHARE,
+  importDecision,
 };

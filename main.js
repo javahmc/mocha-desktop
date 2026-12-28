@@ -3522,6 +3522,15 @@ registerAnimationStudioIpc(ipcMain, animationStudio, {
     });
     return res.canceled || !res.filePaths.length ? null : res.filePaths[0];
   },
+  // v6.2.0: Studio import — clips Coffee made elsewhere (Viggle, Grok).
+  pickImportFile: async () => {
+    const res = await dialog.showOpenDialog(studioWin || win, {
+      title: 'Import a finished Mocha animation',
+      properties: ['openFile'],
+      filters: [{ name: 'Videos', extensions: ['mp4', 'webm', 'mov'] }],
+    });
+    return res.canceled || !res.filePaths.length ? null : res.filePaths[0];
+  },
 });
 
 /* ---------- v5.6 ideas-W: wardrobe + dream journal + watch-together ----
@@ -4181,6 +4190,21 @@ ipcMain.handle('mocha:init', () => ({
   wardrobe: { outfit: wardrobeCatalog.normalizeOutfitId(config.desktopOutfit) },
   watchTogether: watchTogether ? watchTogether.getState() : { enabled: false },
   studioAssignments: (() => { try { return animationStudio.assignments(); } catch (_) { return {}; } })(),
+  // v6.2.0: full clip-library inventory; source marks renders vs imports
+  // (v6.2.0 Studio import), keyStatus rides along for imported clips.
+  studioClips: (() => { try {
+    return animationStudio.listHistory().map((e) => ({
+      id: e.jobId || e.id,
+      file: e.outputFile || e.file || null,
+      source: e.source || 'render',
+      originalName: e.originalName || null,
+      keyed: e.keyed != null ? !!e.keyed : null,
+      keyStatus: e.keyStatus || null,
+      alphaShare: typeof e.alphaShare === 'number' ? e.alphaShare : null,
+      assignedState: e.assignedState || null,
+      rejected: !!e.rejected,
+    }));
+  } catch (_) { return []; } })(),
   activity: {
     status: activity.status, label: activity.label,
     pendingCount: pending.size, unreadCount: state.unreadCount || 0,

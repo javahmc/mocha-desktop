@@ -8,6 +8,7 @@ const studioModule = require('../modules/animation-studio');
 const {
   createAnimationStudio, registerAnimationStudioIpc, STUDIO_STATES,
   OVERNIGHT_PRESETS, PRESETS, buildWanWorkflow, buildWanAnimateWorkflow, buildLtxWorkflow, setupGuide,
+  IMPORT_EXTS, ALPHA_MIN_SHARE, ALPHA_MAX_SHARE, importDecision,
 } = studioModule;
 
 let failures = 0;
@@ -362,6 +363,129 @@ function makeStudio(overrides) {
     r.studio.listHistory()[0].rejected === true &&
     !r.studio.getAssignments().dance);
 
+  /* ---- import (v6.2.0): decision unit tests ---- */
+  ok('import exts are mp4/webm/mov',
+    IMPORT_EXTS.join(',') === '.mp4,.webm,.mov');
+  ok('importDecision: webm with real alpha passes through',
+    importDecision('.webm', 0.52) === 'passthrough' &&
+    importDecision('.webm', ALPHA_MIN_SHARE) === 'passthrough');
+  ok('importDecision: opaque/unknown-alpha webm goes to keying',
+    importDecision('.webm', 0) === 'key' &&
+    importDecision('.webm', null) === 'key' &&
+    importDecision('.WEBM', 0.01) === 'key');
+  ok('importDecision: mp4/mov always key (no alpha passthrough)',
+    importDecision('.mp4', 0.9) === 'key' &&
+    importDecision('.mov', null) === 'key');
+
+  /* ---- import without ffmpeg: lands flagged, assigns like a render ---- */
+  const impData = tmpDir();
+  const imp = makeStudio({ userData: impData, assetsDir });
+  const srcDir = tmpDir();
+  const viggleFile = path.join(srcDir, 'viggle dance!.mp4');
+  fs.writeFileSync(viggleFile, Buffer.from('fake-mp4-bytes'));
+  const impRes = await imp.studio.importFile(viggleFile);
+  ok('import copies into clips/ with source import + original name',
+    impRes.ok && impRes.entry.source === 'import' &&
+    impRes.entry.originalName === 'viggle dance!.mp4' &&
+    impRes.entry.outputFile.includes('clips') &&
+    fs.existsSync(impRes.entry.outputFile) &&
+    impRes.entry.outputFile !== viggleFile, JSON.stringify(impRes));
+  ok('import without ffmpeg is flagged no-ffmpeg, unkeyed, keyBackground on',
+    impRes.entry.keyStatus === 'no-ffmpeg' && impRes.entry.keyed === false &&
+    impRes.entry.keyBackground === true);
+  ok('import appears in history and survives restart',
+    imp.studio.listHistory().length === 1 &&
+    makeStudio({ userData: impData, assetsDir }).studio.listHistory()
+      .filter((e) => e.source === 'import').length === 1);
+  const impAssign = await imp.studio.assign('idle', impRes.entry.id);
+  ok('imported clip assigns like a render (no-ffmpeg screen fallback)',
+    impAssign.ok && impAssign.assignment.keyed === false &&
+    impAssign.assignment.blend === 'screen' &&
+    impAssign.assignment.jobId === impRes.entry.id,
+    JSON.stringify(impAssign));
+  const impStored = impRes.entry.outputFile;
+  const impRej = imp.studio.reject(impRes.entry.id);
+  ok('reject deletes the imported copy and clears its assignment',
+    impRej.ok && !fs.existsSync(impStored) &&
+    !imp.studio.getAssignments().idle);
+  const badExt = await imp.studio.importFile(path.join(srcDir, 'notes.txt'));
+  ok('import rejects non-video extensions',
+    badExt.ok === false && /mp4/.test(badExt.error));
+  const missing = await imp.studio.importFile(path.join(srcDir, 'gone.mp4'));
+  ok('import reports a missing file', missing.ok === false);
+  const cancelled = await imp.studio.importClip({
+    pickImportFile: async () => null,
+  });
+  ok('import picker cancel is a quiet cancellation',
+    cancelled.ok === false && cancelled.cancelled === true);
+  const noHook = await imp.studio.importClip({});
+  ok('import without a wired picker errors honestly',
+    noHook.ok === false && /picker/.test(noHook.error));
+
+  /* ---- import with real ffmpeg: alpha passthrough + keying ----------
+   * Crafts tiny real media and exercises the decode-verified paths.
+   * Skips (loudly) when ffmpeg is unavailable on this machine. */
+  const { execFileSync } = require('child_process');
+  let haveFfmpeg = true;
+  try { execFileSync('ffmpeg', ['-version'], { stdio: 'ignore' }); }
+  catch (_) { haveFfmpeg = false; }
+  if (!haveFfmpeg) {
+    console.log('SKIP import ffmpeg tests (no ffmpeg on PATH)');
+  } else {
+    const mediaDir = tmpDir();
+    const ff = (args) => execFileSync('ffmpeg', ['-y'].concat(args),
+      { stdio: 'ignore' });
+    // Uniform 40% alpha WebM (libvpx encode, yuva420p).
+    const alphaWebm = path.join(mediaDir, 'transparent-src.webm');
+    ff(['-f', 'lavfi', '-i', 'color=c=red:s=64x64:d=0.5:r=10',
+      '-vf', 'format=yuva420p,colorchannelmixer=aa=0.4',
+      '-c:v', 'libvpx-vp9', '-pix_fmt', 'yuva420p', '-auto-alt-ref', '0',
+      alphaWebm]);
+    // Half chroma-green / half red MP4 (native mpeg4 encoder).
+    const halfGreen = path.join(mediaDir, 'half-green.mp4');
+    ff(['-f', 'lavfi', '-i', 'color=c=0x00ff00:s=32x64:d=0.5:r=10',
+      '-f', 'lavfi', '-i', 'color=c=red:s=32x64:d=0.5:r=10',
+      '-filter_complex', '[0][1]hstack', '-c:v', 'mpeg4',
+      '-pix_fmt', 'yuv420p', halfGreen]);
+    // Solid chroma-green MP4: keys to ~100% transparent = garbage key.
+    const solidGreen = path.join(mediaDir, 'solid-green.mp4');
+    ff(['-f', 'lavfi', '-i', 'color=c=0x00ff00:s=64x64:d=0.5:r=10',
+      '-c:v', 'mpeg4', '-pix_fmt', 'yuv420p', solidGreen]);
+
+    const ffs = makeStudio({
+      userData: tmpDir(), assetsDir, extra: { ffmpegPath: 'ffmpeg' },
+    });
+    const aRes = await ffs.studio.importFile(alphaWebm);
+    ok('alpha webm passes through untouched (decode-verified)',
+      aRes.ok && aRes.entry.keyStatus === 'alpha' &&
+      aRes.entry.keyed === true && aRes.entry.keyBackground === false &&
+      aRes.entry.alphaShare >= ALPHA_MIN_SHARE &&
+      aRes.entry.outputFile === aRes.entry.importCopy &&
+      !/-alpha\.webm$/.test(aRes.entry.outputFile), JSON.stringify(aRes.entry));
+    const aAssign = await ffs.studio.assign('dance', aRes.entry.id);
+    ok('alpha import assigns as keyed (entry verdict honored)',
+      aAssign.ok && aAssign.assignment.keyed === true &&
+      aAssign.assignment.blend === 'normal' &&
+      aAssign.assignment.file === aRes.entry.outputFile,
+      JSON.stringify(aAssign));
+    const kRes = await ffs.studio.importFile(halfGreen);
+    ok('opaque mp4 is chroma-keyed at import (decode-verified share)',
+      kRes.ok && kRes.entry.keyStatus === 'keyed' &&
+      kRes.entry.keyed === true &&
+      /-alpha\.webm$/.test(kRes.entry.outputFile) &&
+      fs.existsSync(kRes.entry.outputFile) &&
+      kRes.entry.alphaShare > 0.25 && kRes.entry.alphaShare < 0.75,
+      JSON.stringify(kRes.entry));
+    const gRes = await ffs.studio.importFile(solidGreen);
+    ok('garbage key (everything keyed) is flagged, clip kept unkeyed',
+      gRes.ok && gRes.entry.keyStatus === 'key-failed' &&
+      gRes.entry.keyed === false &&
+      gRes.entry.outputFile === gRes.entry.importCopy &&
+      fs.existsSync(gRes.entry.outputFile) &&
+      !fs.existsSync(gRes.entry.importCopy.replace(/(\.[^.]+)$/, '-alpha.webm')),
+      JSON.stringify(gRes.entry));
+  }
+
   /* ---- IPC surface ---- */
   const channels = [];
   const fakeIpc = { handle: (ch) => channels.push(ch) };
@@ -377,6 +501,7 @@ function makeStudio(overrides) {
     'mocha:studio-reject', 'mocha:studio-assign', 'mocha:studio-assignments',
     'mocha:studio-save-config', 'mocha:studio-open',
     'mocha:studio-open-folder', 'mocha:studio-pick-reference',
+    'mocha:studio-import',
   ];
   ok('all IPC channels registered',
     expected.every((ch) => channels.includes(ch)), channels.join(','));

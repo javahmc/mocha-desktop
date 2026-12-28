@@ -16,6 +16,10 @@
  *   studioApprove(id) studioReject(id) studioAssign(state, id)
  *   studioAssignments() -> { state: clipRef, ... } (or array)
  *   studioSaveConfig(patch)  studioPickReference()  studioOpenFolder()
+ *   studioImport()      -> { ok, entry } | { ok:false, cancelled:true }
+ *                          (v6.2.0: file picker lives in main; the picked
+ *                          clip is copied/keyed/registered in main and
+ *                          lands in history with source 'import')
  *   danceToggles()      -> { dances:[{key,name,group,enabled}] }
  *   danceSetDisabled(key, disabled) -> same shape, post-change
  *   events: 'mocha:studio-progress', 'mocha:studio-assignments'
@@ -528,7 +532,14 @@
 
     var meta = el('div', 'clip-meta');
     meta.appendChild(el('span', 'badge lav', stateLabel(entry.state)));
-    if (entry.backend) meta.appendChild(el('span', 'badge blue', BACKEND_LABELS[entry.backend] || entry.backend));
+    if (entry.source === 'import') {
+      meta.appendChild(el('span', 'badge blue', '⇩ imported'));
+      if (entry.keyStatus === 'alpha') meta.appendChild(el('span', 'badge good', 'transparent'));
+      else if (entry.keyStatus === 'keyed') meta.appendChild(el('span', 'badge good', 'keyed'));
+      else if (entry.keyStatus === 'key-failed') meta.appendChild(el('span', 'badge bad', 'keying failed — background intact'));
+      else if (entry.keyStatus === 'no-ffmpeg') meta.appendChild(el('span', 'badge chrome', 'not keyed (no ffmpeg)'));
+    }
+    if (entry.backend && entry.source !== 'import') meta.appendChild(el('span', 'badge blue', BACKEND_LABELS[entry.backend] || entry.backend));
     if (entry.preset) meta.appendChild(el('span', 'badge chrome', titleCase(entry.preset)));
     if (entry.approved === true) meta.appendChild(el('span', 'badge good', '✓ approved'));
     if (entry.approved === false) meta.appendChild(el('span', 'badge bad', 'rejected'));
@@ -707,6 +718,32 @@
         $('reference-name').title = path;
         $('clear-reference-btn').hidden = false;
         toast('Reference set: ' + baseName(path));
+      });
+    });
+
+    $('import-btn').addEventListener('click', function () {
+      var btn = this;
+      busy(btn, true, 'Importing…');
+      call('studioImport').then(function (r) {
+        busy(btn, false);
+        if (!r.ok) {
+          // A cancelled picker resolves {ok:false, cancelled:true} —
+          // that's not an error, stay quiet.
+          if (r.value && r.value.cancelled) return;
+          toast('Could not import: ' + r.error, true);
+          return;
+        }
+        var entry = r.value && r.value.entry;
+        var name = (entry && entry.originalName) || 'clip';
+        if (entry && entry.keyStatus === 'key-failed') {
+          toast('Imported ' + name + ' — but keying failed, so its background is intact. It can still be assigned.', true);
+        } else if (entry && entry.keyStatus === 'no-ffmpeg') {
+          toast('Imported ' + name + ' — ffmpeg is not installed, so it could not be keyed. It can still be assigned.', true);
+        } else {
+          toast('Imported ' + name + ' — it is in your library below, ready to assign. ⇩');
+        }
+        refreshHistory();
+        refreshAssignments();
       });
     });
 

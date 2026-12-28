@@ -76,6 +76,7 @@ contextBridge.exposeInMainWorld('mocha', {
   studioAssignments: () => ipcRenderer.invoke('mocha:studio-assignments'),
   studioSaveConfig: (patch) => ipcRenderer.invoke('mocha:studio-save-config', patch),
   studioPickReference: () => ipcRenderer.invoke('mocha:studio-pick-reference'),
+  studioImport: () => ipcRenderer.invoke('mocha:studio-import'),
   studioOpen: () => ipcRenderer.invoke('mocha:studio-open'),
   studioOpenFolder: () => ipcRenderer.invoke('mocha:studio-open-folder'),
   // v5.6 ideas-W: wardrobe + dream journal (watch-together is main->pet only)
