@@ -120,5 +120,93 @@ ok('recovery clips are not dance-lane entries', lanes.length > 0 && !lanes.inclu
 const pool = (renderer.match(/const IDLE_POOL_BUILTINS = \{[\s\S]*?\n\};/) || [''])[0];
 ok('recovery clips are not idle-pool entries', pool.length > 0 && !pool.includes('recovery-'));
 
+// ---- v6.3.1: the boot-classifier hazard that froze v6.3.0's break ----
+// test-recovery.js as shipped for v6.3.0 was static-only: it asserted
+// the FRAMING_DEFAULTS strings and never executed the classifier, so
+// it could not see the live failure — at boot the renderer queues
+// EVERY CLIPS file for classifier "verification", and the silhouette
+// heuristic reads seated figures as waist-up. Measured off the
+// shipped bytes 2026-12-29 (classifier's own math, frames at
+// 25/50/75%): water full/full/full -> 'full' (played); sit
+// full/waist/waist -> 'waist'; breath/calm/drink/blink waist x3 ->
+// 'waist'; getup waist/full/full -> 'full'. playState's framing gate
+// then sent sit + the whole seated rest to the still. The two checks
+// below execute the real functions so this class cannot regress
+// silently again.
+function extractFn(src, name) {
+  const start = src.indexOf('function ' + name + '(');
+  if (start < 0) return null;
+  let depth = 0;
+  let i = src.indexOf('{', start);
+  for (; i < src.length; i++) {
+    if (src[i] === '{') depth++;
+    else if (src[i] === '}') { depth--; if (depth === 0) return src.slice(start, i + 1); }
+  }
+  return null;
+}
+const metricsSrc = extractFn(renderer, 'framingMetrics');
+const verdictSrc = extractFn(renderer, 'framingVerdict');
+ok('classifier functions extractable for behavioral checks', !!(metricsSrc && verdictSrc));
+if (metricsSrc && verdictSrc) {
+  const { framingMetrics, framingVerdict } = new Function(
+    metricsSrc + '\n' + verdictSrc
+    + '\nreturn { framingMetrics, framingVerdict };')();
+  // Synthetic silhouettes (360x640, the classifier's canvas scale).
+  const silhouette = (spans) => {
+    const w = 360, h = 640;
+    const data = new Uint8ClampedArray(w * h * 4);
+    for (const [y0, y1, wp] of spans) {
+      const x0 = Math.floor((w - wp) / 2);
+      for (let y = y0; y <= y1; y++) {
+        for (let x = x0; x < x0 + wp; x++) data[(y * w + x) * 4 + 3] = 255;
+      }
+    }
+    return { data, w, h };
+  };
+  // Standing figure (water's shape): spans the frame, feet at floor.
+  const standing = silhouette([[32, 200, 90], [201, 400, 110], [401, 627, 70]]);
+  const sm = framingMetrics(standing.data, standing.w, standing.h);
+  ok('classifier reads a standing figure as full-body',
+    framingVerdict(sm) === 'full');
+  // Seated side-sit (the recovery family's shape, per the measured
+  // frames): span 0.889 of frame, ground line ~10% above the bottom,
+  // legs swept wide in the 60-82% band, narrow torso band.
+  const seated = silhouette([[6, 130, 80], [131, 245, 31], [246, 346, 120],
+    [347, 472, 340], [473, 551, 120], [552, 574, 54]]);
+  const tm = framingMetrics(seated.data, seated.w, seated.h);
+  ok('seated figure fails the gate on bottomGap alone (the v6.3.0 mechanism)',
+    !!tm && tm.bottomGap > 0.08 && framingVerdict(tm) === 'waist');
+}
+// The fix: a shipped FRAMING_DEFAULTS entry is authoritative — the
+// classifier may not override it, but still owns unclassified files.
+const defaultsMatch = renderer.match(/const FRAMING_DEFAULTS = \{[\s\S]*?\n\};/);
+ok('FRAMING_DEFAULTS extractable for the guard check', !!defaultsMatch);
+if (defaultsMatch) {
+  const defaults = new Function('return ' + defaultsMatch[0].replace(/^const FRAMING_DEFAULTS = /, '').replace(/;$/, ''))();
+  const parts = ['framingKey', 'framingOf', 'presentationFraming', 'framingMismatch', 'setFraming']
+    .map((n) => extractFn(renderer, n));
+  ok('framing gate functions extractable for the guard check', parts.every(Boolean));
+  if (parts.every(Boolean)) {
+    const gate = new Function('FRAMING_DEFAULTS', `
+      let assetFraming = { ...FRAMING_DEFAULTS };
+      let framingReportTimer = null;
+      let currentState = 'idle';
+      let fullBodyOn = true;
+      const CLIPS = { 'recovery-sit': 'recovery-sit.webm' };
+      function reportFraming() {}
+      function playState() {}
+      ${parts.join('\n')}
+      return { setFraming, framingOf, framingMismatch };`)(defaults);
+    for (const f of FILES) {
+      gate.setFraming(f + '.webm', 'waist'); // the boot classifier's bad landing
+      ok(`classifier cannot re-tag ${f} away from its shipped 'full' default`,
+        gate.framingOf(f + '.webm') === 'full' && gate.framingMismatch(f + '.webm') === false);
+    }
+    gate.setFraming('some-studio-render.webm', 'waist');
+    ok('classifier still owns files with no shipped default',
+      gate.framingOf('some-studio-render.webm') === 'waist');
+  }
+}
+
 if (failures) { console.error(failures + ' failures'); process.exit(1); }
 console.log('recovery regression: all pass');

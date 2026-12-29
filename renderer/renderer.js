@@ -410,6 +410,21 @@ function reportFraming() {
 }
 function setFraming(file, tag) {
   if (!file || (tag !== 'full' && tag !== 'waist')) return;
+  // v6.3.1: a shipped FRAMING_DEFAULTS entry is verified ground truth
+  // (offline audit on the shipped bytes) — the runtime classifier
+  // must never override it. Its silhouette heuristic cannot read
+  // seated/crouched figures: a side-sit spans the frame yet fails
+  // bottomGap (the seated ground line sits ~10% above the frame
+  // bottom) and the leg-band ratio (the 60–82% band is all legs),
+  // so at boot it re-tagged the whole seated recovery family
+  // 'waist'. In v6.3.0 that played out live: recovery-water
+  // (standing, classifies 'full') played, then playState's framing
+  // gate sent sit — and every seated rest clip after it — to the
+  // still for the entire break. The classifier still owns files
+  // with NO shipped default (Studio assignments, unclassified
+  // renders), which is the job it was built for.
+  const shippedDefault = FRAMING_DEFAULTS[file] || FRAMING_DEFAULTS[framingKey(file)];
+  if (shippedDefault && shippedDefault !== tag) return;
   const before = framingOf(file);
   // v6.0.1: only re-drive the stage when the correction changes what
   // the current state may actually play (mismatch status flip). The
