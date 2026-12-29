@@ -68,6 +68,11 @@ const STUDIO_STATES = [
   // v5.5.11 rarity-weighted idle animation sets: assigning a render to one
   // of these adds it to that rarity tier of the pet's idle pool.
   'idle-common', 'idle-uncommon', 'idle-rare',
+  // v6.3.0 recovery set: assignable like any state (the renderer's
+  // recovery engine plays CLIPS['recovery-*'], so an assignment
+  // overrides the built-in clip through the standard path).
+  'recovery-water', 'recovery-sit', 'recovery-calm', 'recovery-drink',
+  'recovery-blink', 'recovery-breath', 'recovery-getup',
 ];
 
 /* v5.5.11 idle pool — built-in entries per rarity tier. The pet renderer
@@ -82,18 +87,19 @@ const IDLE_TIER_WEIGHTS = { common: 70, uncommon: 22, rare: 8 };
 const IDLE_POOL_BUILTINS = {
   // v5.5.22 (mirrors the renderer pool): the video-generated living
   // idles are in — calm (common), stretch+yawn (common), playful
-  // (uncommon), coffee sip + fries (rare). The old eating overlay
-  // stays retired; the fries VIDEO is its replacement.
+  // (uncommon), coffee sip (rare). The old eating overlay stays
+  // retired; the fries VIDEO is its replacement (v6.3.0: bumped
+  // rare -> uncommon, mirroring the renderer pool).
   common: [
     { id: 'builtin-calm', label: 'Calm idle', kind: 'clip', file: 'idle-fluid.webm' },
     { id: 'builtin-stretch', label: 'Stretch + yawn', kind: 'clip', file: 'idle-stretch.webm' },
   ],
   uncommon: [
     { id: 'builtin-playful', label: 'Playful (locs flip + nail check)', kind: 'clip', file: 'idle-playful.webm' },
+    { id: 'builtin-snack', label: 'Snack (fries)', kind: 'clip', file: 'idle-snack.webm' },
   ],
   rare: [
     { id: 'builtin-coffee', label: 'Coffee sip', kind: 'clip', file: 'idle-coffee.webm' },
-    { id: 'builtin-snack', label: 'Snack (fries)', kind: 'clip', file: 'idle-snack.webm' },
     { id: 'builtin-dance-burst', label: 'Mini dance burst (fluid dance clip)', kind: 'clip', file: 'dance-fluid.webm' },
     { id: 'builtin-parade', label: 'Cat parade peek (overlay)', kind: 'overlay', file: '' },
   ],

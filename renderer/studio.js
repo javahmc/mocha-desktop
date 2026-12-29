@@ -43,6 +43,13 @@
     { id: 'idle-common', label: 'Idle — common tier' },
     { id: 'idle-uncommon', label: 'Idle — uncommon tier' },
     { id: 'idle-rare', label: 'Idle — rare tier' },
+    { id: 'recovery-water', label: 'Recovery — water break' },
+    { id: 'recovery-sit', label: 'Recovery — sit down' },
+    { id: 'recovery-calm', label: 'Recovery — seated calm' },
+    { id: 'recovery-drink', label: 'Recovery — seated drink' },
+    { id: 'recovery-blink', label: 'Recovery — seated blink' },
+    { id: 'recovery-breath', label: 'Recovery — seated breathing' },
+    { id: 'recovery-getup', label: 'Recovery — get up' },
   ];
   // Fallbacks only — replaced by status.presets when main provides them.
   var DEFAULT_PRESETS = {
@@ -470,6 +477,63 @@
     });
   }
 
+  /* v6.3.0 recovery break: one toggle for the whole behavior plus the
+   * seven-clip roster with hover previews (the clips ship as built-in
+   * assets; main reports their absolute paths). */
+  function renderRecovery(state) {
+    var wrap = $('recovery-card-body');
+    if (!wrap) return;
+    wrap.textContent = '';
+    if (!state || !Array.isArray(state.clips)) {
+      wrap.appendChild(el('div', 'assign-row',
+        'Recovery status unavailable — main has not reported it yet.'));
+      return;
+    }
+    var toggleRow = el('label', 'dance-row' + (state.enabled ? '' : ' off'));
+    var box = document.createElement('input');
+    box.type = 'checkbox';
+    box.checked = !!state.enabled;
+    box.addEventListener('change', function () {
+      call('recoverySetEnabled', box.checked).then(function (r) {
+        renderRecovery(r.ok ? r.value : null);
+      });
+    });
+    toggleRow.appendChild(box);
+    toggleRow.appendChild(el('span', null,
+      'Recovery break — after 1–5 min of continuous dancing she grabs her water, sits down to rest, then gets up'));
+    wrap.appendChild(toggleRow);
+    state.clips.forEach(function (c) {
+      var row = el('div', 'assign-row');
+      row.appendChild(el('span', 'state-name', c.name));
+      row.appendChild(el('span', 'clip-name', c.kind + ' · ' + c.file));
+      var url = fileUrl(c.path);
+      if (url) {
+        var video = document.createElement('video');
+        video.src = url;
+        video.muted = true;
+        video.loop = true;
+        video.playsInline = true;
+        video.preload = 'metadata';
+        video.className = 'recovery-preview';
+        video.title = 'Hover or click to preview';
+        var play = function () { var p = video.play(); if (p && p.catch) p.catch(function () {}); };
+        var stop = function () { video.pause(); };
+        video.addEventListener('mouseenter', play);
+        video.addEventListener('mouseleave', stop);
+        video.addEventListener('click', function () { video.paused ? play() : stop(); });
+        row.appendChild(video);
+      }
+      wrap.appendChild(row);
+    });
+  }
+
+  function refreshRecovery() {
+    return call('recoveryState').then(function (r) {
+      renderRecovery(r.ok ? r.value : null);
+      return r;
+    });
+  }
+
   /* v5.5.11 idle pool: rarity tiers the pet's idle animations draw from.
    * Fed by status.idlePool (main computes built-ins + Studio assignment
    * per tier). Empty tiers say so — no fake clips. */
@@ -634,7 +698,7 @@
 
   function refreshAll() {
     return refreshStatus().then(function () {
-      return Promise.all([refreshQueue(), refreshHistory(), refreshAssignments(), refreshDanceToggles()]);
+      return Promise.all([refreshQueue(), refreshHistory(), refreshAssignments(), refreshDanceToggles(), refreshRecovery()]);
     });
   }
   // Progress events can arrive in bursts — coalesce into one refresh.
