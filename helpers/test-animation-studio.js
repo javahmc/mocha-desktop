@@ -184,10 +184,11 @@ function makeStudio(overrides) {
     PRESETS.hero.height === 1280 && PRESETS.landscape.width === 1280 &&
     PRESETS.standard.estMinutes.wan > PRESETS.standard.estMinutes.ltx);
   ok('states list', STUDIO_STATES.includes('startup') &&
-    STUDIO_STATES.includes('custom') && STUDIO_STATES.length === 14 &&
+    STUDIO_STATES.includes('custom') && STUDIO_STATES.length === 21 &&
     STUDIO_STATES.includes('dance-slow') && STUDIO_STATES.includes('dance-fast') &&
     STUDIO_STATES.includes('idle-common') && STUDIO_STATES.includes('idle-uncommon') &&
-    STUDIO_STATES.includes('idle-rare'));
+    STUDIO_STATES.includes('idle-rare') &&
+    STUDIO_STATES.includes('recovery-water') && STUDIO_STATES.includes('recovery-getup'));
   ok('overnight presets: 15 incl BPM tiers + mechanic + tiktok transfer + idle tiers, locked style',
     OVERNIGHT_PRESETS.length === 15 &&
     OVERNIGHT_PRESETS.some((p) => p.id === 'tiktok-dance-transfer' &&
