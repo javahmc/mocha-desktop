@@ -321,6 +321,7 @@ const DEFAULT_CONFIG = {
   idleAnimMaxSec: 60,
   confettiDots: false,           // v5.5.11: pet-window dot backdrop OFF by default (soft gradient instead)
   disabledDances: [],            // v6.1.4: dance keys excluded from the rotation (Studio Dance rotation card)
+  recoveryEnabled: true,         // v6.3.0: tired/recovery break after 1–5 min of continuous dancing (Studio Recovery card)
   // v5.4 privacy dashboard / gaming perf / DND
   privacyMasterPause: false,     // master pause-all-sensors switch
   perfModeEnabled: false,        // v5.5.2 OFF by default (false positives froze her in Edge)
@@ -3640,6 +3641,45 @@ ipcMain.handle('mocha:dance-set-disabled', (_e, payload) => {
   return danceToggleState();
 });
 
+/* ---------- v6.3.0 recovery break ----------
+ * Coffee's tired/recovery set: after 1–5 minutes of continuous
+ * dancing she takes a water break, sits down to rest, then gets up.
+ * The behavior engine lives in the pet renderer (renderer.js,
+ * MochaRecovery); main owns the persisted toggle (config.
+ * recoveryEnabled, default ON), the Studio Recovery card's data
+ * (the seven clips with absolute paths for preview), and wander
+ * suppression: while a sequence runs the renderer reports
+ * mocha:recovery-active and behaviorPaused() honors it, so she
+ * never wanders or pulls mischief mid-break. */
+const RECOVERY_CLIPS = [
+  { key: 'recovery-water', name: 'Water break', file: 'recovery-water.webm', kind: 'One-shot' },
+  { key: 'recovery-sit', name: 'Sit down', file: 'recovery-sit.webm', kind: 'One-shot' },
+  { key: 'recovery-breath', name: 'Seated breathing + adjust', file: 'recovery-breath.webm', kind: 'Rest loop' },
+  { key: 'recovery-calm', name: 'Seated calm', file: 'recovery-calm.webm', kind: 'Rest loop' },
+  { key: 'recovery-drink', name: 'Seated drink', file: 'recovery-drink.webm', kind: 'Occasional event' },
+  { key: 'recovery-blink', name: 'Seated blink', file: 'recovery-blink.webm', kind: 'Palate cleanser' },
+  { key: 'recovery-getup', name: 'Get up', file: 'recovery-getup.webm', kind: 'One-shot' },
+];
+function recoveryState() {
+  return {
+    enabled: config.recoveryEnabled !== false,
+    clips: RECOVERY_CLIPS.map((c) => ({
+      ...c, path: path.join(__dirname, 'assets', c.file),
+    })),
+  };
+}
+ipcMain.handle('mocha:recovery-state', () => recoveryState());
+ipcMain.handle('mocha:recovery-set-enabled', (_e, payload) => {
+  config.recoveryEnabled = !!(payload && payload.enabled);
+  saveConfig();
+  send('mocha:recovery-config', { enabled: config.recoveryEnabled });
+  return recoveryState();
+});
+let recoverySequenceActive = false;
+ipcMain.on('mocha:recovery-active', (_e, payload) => {
+  recoverySequenceActive = !!(payload && payload.active);
+});
+
 watchTogether = createWatchTogether({
   getConfig: () => config,
   send, // emits 'mocha:watch' — renderer shows it as a speech quip
@@ -4251,6 +4291,7 @@ ipcMain.handle('mocha:init', () => ({
     maxSec: Number(config.idleAnimMaxSec) || 60,
   },
   danceDisabled: Array.isArray(config.disabledDances) ? config.disabledDances : [],
+  recoveryEnabled: config.recoveryEnabled !== false, // v6.3.0
   confettiDots: config.confettiDots === true,
   speechBubbleSeconds: [5,8,15,60,300,0].includes(config.speechBubbleSeconds) ? config.speechBubbleSeconds : 8,
 }));
@@ -4837,6 +4878,7 @@ function moveWindowTo(targetX, targetY, durationMs, onDone, moveType) {
 }
 
 function behaviorPaused() {
+  if (recoverySequenceActive) return true; // v6.3.0: no wander/mischief mid-recovery
   if (perfActive || dndActive || sensorsPaused()) return true;
   if (ambientWin && !ambientWin.isDestroyed()) return true; // ambient mode owns the screen
   if (quitting || !win || win.isDestroyed() || !win.isVisible()) return true;

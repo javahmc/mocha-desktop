@@ -56,6 +56,17 @@ const CLIPS = {
   // (non-gaming) app and she turns around to look at it, then resumes.
   // One-shot interrupt — see the app-peek section below.
   'app-peek': 'app-peek.webm',
+  // v6.3.0: the tired/recovery set (Coffee-approved 2026-12-28) —
+  // water break + sit-down one-shots, the seated rest loops, and the
+  // get-up. Driven by the recovery engine below, NOT by the idle
+  // pool or the dance lanes; signature outfit only.
+  'recovery-water': 'recovery-water.webm',
+  'recovery-sit': 'recovery-sit.webm',
+  'recovery-calm': 'recovery-calm.webm',
+  'recovery-drink': 'recovery-drink.webm',
+  'recovery-blink': 'recovery-blink.webm',
+  'recovery-breath': 'recovery-breath.webm',
+  'recovery-getup': 'recovery-getup.webm',
   waking: 'waking.webm',
   // v5.3 Animation Studio assignable states (defaults until a render is assigned)
   sleepy: 'idle.webm',
@@ -161,6 +172,11 @@ const FRAMING_DEFAULTS = {
   'grok-dance-coffee.webm': 'full', 'grok-dance-coffee-intro.webm': 'full', 'grok-dance-coffee-groove.webm': 'full',
   'grok-dance-floor.webm': 'full', 'grok-dance-floor-intro.webm': 'full', 'grok-dance-floor-groove.webm': 'full',
   'grok-idle-1.webm': 'full', 'grok-idle-7.webm': 'full',
+  // v6.3.0 recovery set (all full-body, keyed + decode-verified alpha).
+  'recovery-water.webm': 'full', 'recovery-sit.webm': 'full',
+  'recovery-calm.webm': 'full', 'recovery-drink.webm': 'full',
+  'recovery-blink.webm': 'full', 'recovery-breath.webm': 'full',
+  'recovery-getup.webm': 'full',
 };
 
 /* ================= v5.5.23 loop regions (Coffee's rule) =====
@@ -346,6 +362,20 @@ const ASSET_SCALE = {
   // 0.9602 / 1.0000. Without it Grok 5 alone would present ~4% larger
   // than every other dance — the size pop this table exists to kill.
   'grok-dance-5.webm': 0.9602, 'grok-dance-5-intro.webm': 0.9602, 'grok-dance-5-groove.webm': 0.9602,
+  // v6.3.0 recovery set: factors measured the house way (libvpx
+  // decode, alpha > 128) on the standing bookend pose, against the
+  // breathing base she returns to (raw bookend height 0.9453,
+  // presented ×1.0260 = 0.9699). Water bookend 0.9398 → 1.0320;
+  // sit-down bookend 0.9305 → 1.0423; get-up bookend 0.9344 →
+  // 1.0380. The seated clips share the sit-down generation's
+  // framing (seated height 0.8984 and ground line 1149 identical
+  // across sit/calm/blink; breath/drink within 0.6%), so they take
+  // the sit factor as a family — the sit → seated seams cannot pop.
+  'recovery-water.webm': 1.0320,
+  'recovery-sit.webm': 1.0423, 'recovery-calm.webm': 1.0423,
+  'recovery-drink.webm': 1.0423, 'recovery-blink.webm': 1.0423,
+  'recovery-breath.webm': 1.0423,
+  'recovery-getup.webm': 1.0380,
 };
 function applyAssetScale(el, file) {
   if (!el) return;
@@ -730,8 +760,11 @@ const DANCE_LANES = {
 };
 /* v6.1.0: per-pick weights for the dance draw (default 1). The floor
  * loop is Coffee-designated RARE as a dance, so it draws at 1/5 the
- * rate of a regular pick when it competes in the lane. */
-const DANCE_PICK_WEIGHTS = { 'dance-grok-floor': 0.2 };
+ * rate of a regular pick when it competes in the lane.
+ * v6.3.0: the arch / look-back pair (Grok 4 + Grok 8) moves UP to the
+ * uncommon band — Coffee kept missing them in an 11-dance lane, so
+ * they draw at 2x a regular pick: regular rotation, not constant. */
+const DANCE_PICK_WEIGHTS = { 'dance-grok-floor': 0.2, 'dance-grok-4': 2, 'dance-grok-8': 2 };
 /* v6.1.4 dance toggles (Coffee's ask): he can take individual dances
  * out of the rotation from the Animation Studio's Dance rotation card.
  * Main persists the disabled set (config.disabledDances) and pushes it
@@ -782,7 +815,7 @@ let danceRedrawTimer = null;
 function startDanceRedraw() {
   stopDanceRedraw();
   danceRedrawTimer = setInterval(() => {
-    if (musicDancing && pendingCount === 0 && Date.now() > overrideUntil) {
+    if (musicDancing && pendingCount === 0 && Date.now() > overrideUntil && !recoveryActive()) {
       playState(drawDanceState());
     }
   }, DANCE_REDRAW_MS);
@@ -828,6 +861,210 @@ function beginGracefulDanceExit() {
   danceExitCapTimer = setTimeout(finishGracefulDanceExit, DANCE_EXIT_CAP_MS);
   applyRate();
 }
+/* ================= v6.3.0 recovery break (Coffee's spec) =================
+ * After 1–5 minutes of CONTINUOUS dancing she takes a break: finishes
+ * her groove, grabs her water, sits down, rests seated for 60–180s,
+ * then gets up and resumes. Coffee's spec, 2026-12-28:
+ *  - The timer only accumulates in the full dance state (music.js's
+ *    S.dancing via onDanceStart/onDanceStop — the v6.2.1 semantics;
+ *    bounce-only never fires onDanceStart, so bouncing never counts).
+ *    A >15s break in dancing resets the accumulation: the dancing
+ *    has to be continuous. Forced (tray) dances count too — she is
+ *    fully dancing.
+ *  - Trigger: the current groove finishes its loop cycle first (the
+ *    graceful-exit pattern — watch for the active element's
+ *    currentTime wrap, 15s hard cap), then in order:
+ *    recovery-water → recovery-sit → SEATED REST → recovery-getup.
+ *  - Seated rest (random 60–180s): the breathing+adjust and calm
+ *    loops alternate as the main rotation (never the same twice in
+ *    a row); the drink plays as an occasional one-shot event every
+ *    ~45–90s; the blink loop fills brief ~4–6s palate-cleanser
+ *    stretches between main loops. Music may keep playing — she
+ *    rests through it (onDanceStart/onDanceTier are gated below).
+ *  - Exit resumes what fits: dancing if music is still playing and
+ *    dance is enabled (musicDancing), else the breathing base via
+ *    underlyingState(). A click or a prompt during the sequence
+ *    cuts to the get-up early.
+ *  - Cooldown: after a completed cycle the next trigger needs
+ *    10 minutes of accumulated dancing PLUS a fresh 1–5 minute
+ *    roll before it can fire.
+ *  - Signature only: if a non-signature outfit is worn when the
+ *    timer fires, the break is skipped silently (console note) —
+ *    never signature clips over another fit.
+ *  - All state is in-memory: quitting mid-sequence persists
+ *    nothing, so the next launch boots normally.
+ * Wander/mischief suppression: main is told via mocha:recovery-active
+ * (behaviorPaused() honors it), and the renderer-side idle/phone/
+ * peek engines gate on recovery.phase below. */
+const RECOVERY_CLIP_MS = {
+  'recovery-breath': 12875, 'recovery-calm': 13333,
+};
+const recovery = {
+  phase: 'armed', // armed | exit | water | sit | rest | getup
+  accumSec: 0,
+  requiredSec: 60 + Math.random() * 240,
+  idleGapSec: 0,
+  exitTimer: null,
+  exitLastT: -1,
+  restTimer: null,
+  restEndsAt: 0,
+  nextDrinkAt: 0,
+  lastMain: null,
+};
+let recoveryEnabled = true;
+function recoveryActive() { return recovery.phase !== 'armed'; }
+function recoveryReport(on) {
+  try {
+    if (window.mocha && window.mocha.recoveryReport) {
+      window.mocha.recoveryReport(on);
+    }
+  } catch (_) {}
+}
+function recoveryReroll(withCooldown) {
+  recovery.accumSec = 0;
+  recovery.idleGapSec = 0;
+  recovery.requiredSec = (withCooldown ? 600 : 0) + 60 + Math.random() * 240;
+}
+function recoveryTick() {
+  if (!recoveryEnabled || recovery.phase !== 'armed') return;
+  if (musicDancing || forcedDance) {
+    recovery.idleGapSec = 0;
+    recovery.accumSec += 1;
+    if (recovery.accumSec >= recovery.requiredSec) recoveryTrigger();
+  } else {
+    recovery.idleGapSec += 1;
+    if (recovery.idleGapSec > 15) recovery.accumSec = 0;
+  }
+}
+setInterval(recoveryTick, 1000);
+function recoveryTrigger() {
+  if (currentOutfit && currentOutfit !== 'signature') {
+    console.log('[recovery] break skipped — non-signature outfit worn:', currentOutfit);
+    recoveryReroll(false);
+    return;
+  }
+  if (framingMismatch(CLIPS['recovery-water']) || !framingOf(CLIPS['recovery-water'])) {
+    recoveryReroll(false); // e.g. waist-up presentation: not this break's stage
+    return;
+  }
+  recovery.phase = 'exit';
+  recovery.exitLastT = -1;
+  const startedAt = Date.now();
+  clearInterval(recovery.exitTimer);
+  recovery.exitTimer = setInterval(() => {
+    if (recovery.phase !== 'exit') { clearInterval(recovery.exitTimer); return; }
+    if (!musicDancing && !forcedDance) { // music died mid-exit: no break to take
+      clearInterval(recovery.exitTimer);
+      recovery.phase = 'armed';
+      recoveryReroll(false);
+      return;
+    }
+    const v = videos[activeVideo];
+    const t = v && v.classList.contains('active') ? v.currentTime : -1;
+    const wrapped = recovery.exitLastT >= 0 && t >= 0 && t < recovery.exitLastT - 0.05;
+    recovery.exitLastT = t;
+    if (wrapped || Date.now() - startedAt >= DANCE_EXIT_CAP_MS) {
+      clearInterval(recovery.exitTimer);
+      recoveryStartSequence();
+    }
+  }, 250);
+}
+function recoveryStartSequence() {
+  if (recovery.phase !== 'exit') return;
+  stopDanceRedraw();
+  cancelGracefulDanceExit();
+  recoveryReport(true);
+  recovery.phase = 'water';
+  playOneShot('recovery-water', 12000, () => {
+    if (recovery.phase !== 'water') return;
+    recovery.phase = 'sit';
+    playOneShot('recovery-sit', 12000, () => {
+      if (recovery.phase === 'sit') recoveryEnterRest();
+    });
+  });
+}
+function recoveryEnterRest() {
+  recovery.phase = 'rest';
+  recovery.restEndsAt = Date.now() + (60 + Math.random() * 120) * 1000;
+  recovery.nextDrinkAt = Date.now() + (45 + Math.random() * 45) * 1000;
+  recovery.lastMain = null;
+  recoveryRotate();
+}
+function recoveryRotate() {
+  if (recovery.phase !== 'rest') return;
+  const now = Date.now();
+  if (now >= recovery.restEndsAt) { recoveryExitRest(); return; }
+  if (now >= recovery.nextDrinkAt) {
+    recovery.nextDrinkAt = now + (45 + Math.random() * 45) * 1000;
+    playOneShot('recovery-drink', 5000, () => {
+      if (recovery.phase !== 'rest') return;
+      clearTimeout(recovery.restTimer);
+      recovery.restTimer = setTimeout(recoveryRotate, 400);
+    });
+    return;
+  }
+  if (recovery.lastMain && Math.random() < 0.3) {
+    // Brief blink palate-cleanser between main loops.
+    playState('recovery-blink', { force: true });
+    clearTimeout(recovery.restTimer);
+    recovery.restTimer = setTimeout(recoveryRotate, 4500 + Math.random() * 1500);
+    return;
+  }
+  const main = recovery.lastMain === 'recovery-breath' ? 'recovery-calm' : 'recovery-breath';
+  recovery.lastMain = main;
+  playState(main, { force: true });
+  clearTimeout(recovery.restTimer);
+  recovery.restTimer = setTimeout(recoveryRotate, (RECOVERY_CLIP_MS[main] || 13000) + 200);
+}
+function recoveryExitRest() {
+  if (!['water', 'sit', 'rest'].includes(recovery.phase)) return;
+  clearTimeout(recovery.restTimer);
+  cancelOneShot();
+  recovery.phase = 'getup';
+  playOneShot('recovery-getup', 12000, () => {
+    if (recovery.phase !== 'getup') return;
+    recovery.phase = 'armed';
+    recoveryReport(false);
+    recoveryReroll(true); // 10-min accumulated-dancing cooldown + fresh roll
+    playState(underlyingState(), { force: true });
+  });
+}
+function recoveryInterrupt() {
+  if (recovery.phase === 'exit') {
+    clearInterval(recovery.exitTimer);
+    recovery.phase = 'armed';
+    recoveryReroll(false);
+    return;
+  }
+  recoveryExitRest();
+}
+function applyRecoveryConfig(cfg) {
+  const en = cfg && typeof cfg.enabled === 'boolean' ? cfg.enabled
+    : (typeof cfg === 'boolean' ? cfg : null);
+  if (en === null) return;
+  recoveryEnabled = en;
+  if (!en && recoveryActive()) recoveryInterrupt();
+}
+if (window.mocha && window.mocha.on) {
+  window.mocha.on('mocha:recovery-config', applyRecoveryConfig);
+}
+// A click on the pet during the sequence is a natural interruption.
+if (appEl) appEl.addEventListener('pointerdown', () => {
+  if (recoveryActive()) recoveryInterrupt();
+}, true);
+window.MochaRecovery = {
+  state: () => ({
+    enabled: recoveryEnabled,
+    phase: recovery.phase,
+    accumSec: Math.round(recovery.accumSec),
+    requiredSec: Math.round(recovery.requiredSec),
+  }),
+  _test: {
+    applyRecoveryConfig, recoveryTrigger, recoveryInterrupt,
+    recoveryEnterRest, recoveryExitRest, recoveryReroll,
+  },
+};
+
 let overrideUntil = 0;
 let resumeTimer = null;
 const RESUME_DELAY_MS = 3500;
@@ -1290,6 +1527,7 @@ function restingState() {
 }
 
 function burst(state, ms, then) {
+  if (recoveryActive()) { recoveryInterrupt(); return; } // v6.3.0: burst = interruption
   clearTimeout(burstTimer);
   playState(state, { force: true });
   burstTimer = setTimeout(() => {
@@ -1343,6 +1581,7 @@ function oneShotEnded() {
 }
 function enterPhone() {
   if (phone.phase || !phone.active) return;
+  if (typeof recoveryActive === 'function' && recoveryActive()) return; // v6.3.0
   if (framingMismatch(CLIPS['phone-loop']) || !framingOf(CLIPS['phone-loop'])) return;
   if (underlyingState() !== 'idle' && currentState !== 'idle') return; // engage only from rest
   phone.phase = 'in';
@@ -1404,8 +1643,9 @@ const IDLE_POOL_BUILTINS = {
   // v5.5.23: the video-generated living idles land (alpha-keyed,
   // Coffee-approved 2026-12-27). Rarity mapping is Coffee's: calm is
   // the base idle (CLIPS.idle), stretch+yawn common, playful
-  // uncommon, coffee sip + fries rare. The old eating OVERLAY stays
-  // retired — the fries VIDEO replaces it in the rare pool.
+  // uncommon, coffee sip rare. The old eating OVERLAY stays
+  // retired — the fries VIDEO replaces it (v6.3.0: Coffee bumped the
+  // fries idle from rare up to uncommon so he actually sees it).
   common: [
     { id: 'builtin-calm', label: 'Calm idle', kind: 'clip', file: 'idle-fluid.webm', maxMs: 9000 },
     { id: 'builtin-stretch', label: 'Stretch + yawn', kind: 'clip', file: 'idle-stretch.webm', maxMs: 9000 },
@@ -1419,10 +1659,11 @@ const IDLE_POOL_BUILTINS = {
     { id: 'builtin-bubblegum', label: 'Bubblegum', kind: 'clip', file: 'idle-bubblegum.webm', maxMs: 7000 },
     // v6.1.0: Grok loop-1 — pre-zoom hip-sway salvage, short beat.
     { id: 'builtin-grok-hipsway', label: 'Grok hip-sway idle', kind: 'clip', file: 'grok-idle-1.webm', maxMs: 4500 },
+    // v6.3.0: fries idle bumped rare -> uncommon (Coffee's ask).
+    { id: 'builtin-snack', label: 'Snack (fries)', kind: 'clip', file: 'idle-snack.webm', maxMs: 9000 },
   ],
   rare: [
     { id: 'builtin-coffee', label: 'Coffee sip', kind: 'clip', file: 'idle-coffee.webm', maxMs: 9000 },
-    { id: 'builtin-snack', label: 'Snack (fries)', kind: 'clip', file: 'idle-snack.webm', maxMs: 9000 },
     // v6.1.0: Coffee's hand-directed Grok floor loop as a VERY RARE
     // idle (weight 0.25 inside the rare tier) — plays the full file
     // once through like the slow-dance entry below.
@@ -1512,6 +1753,8 @@ function pickIdleEntry(rng) {
 }
 function idleAnimAllowed() {
   if (!idleAnim.enabled || idleAnim.playing) return false;
+  // v6.3.0: the recovery sequence owns the stage while it runs.
+  if (typeof recoveryActive === 'function' && recoveryActive()) return false;
   // v6.1.0: never hijack the stage during a graceful dance exit.
   if (typeof danceExitPending !== 'undefined' && danceExitPending) return false;
   if (document.hidden) return false;
@@ -1650,6 +1893,7 @@ window.MochaPhone = {
 const appPeek = { count: 0, lastAt: 0 };
 function tryAppPeek() {
   if (oneShot || phone.phase || idleAnim.playing) return;
+  if (typeof recoveryActive === 'function' && recoveryActive()) return; // v6.3.0
   if (document.hidden) return;
   if (document.body.classList.contains('perf-mode')) return; // gaming/DND freeze
   if (speechDnd || dragPhys.active) return;
@@ -1678,6 +1922,8 @@ function refreshSleepy() {
 async function sendPrompt() {
   const text = promptEl.value.trim();
   if (!text && !attachment) return;
+  // v6.3.0: a prompt during a recovery sequence cuts to the get-up.
+  if (typeof recoveryActive === 'function' && recoveryActive()) recoveryInterrupt();
   if (text && !attachment && window.MochaImageGen
       && window.MochaImageGen.tryHandleBubbleText(text)) {
     promptEl.value = '';
@@ -1809,6 +2055,10 @@ window.mocha.on('mocha:outfit', (payload) => {
   if (nextOutfit !== currentOutfit) {
     currentOutfit = nextOutfit;
     rebuildIdlePool();
+    // v6.3.0: the recovery set is signature-only — a mid-sequence
+    // outfit change ends the break via the get-up rather than
+    // playing signature clips over another fit.
+    if (nextOutfit !== 'signature' && recoveryActive()) recoveryInterrupt();
     if (currentState) playState(currentState, { force: true });
   }
   // v6.0.2: a wear must be VISIBLE on the pet, not just persisted.
@@ -2126,6 +2376,10 @@ document.addEventListener('contextmenu', (e) => {
   if (init.idleAnim) applyIdleAnimConfig(init.idleAnim);
   // v6.1.4 dance toggles: the persisted disabled set from main.
   if (init.danceDisabled) applyDanceConfig({ disabled: init.danceDisabled });
+  // v6.3.0 recovery break toggle (default ON).
+  if (typeof init.recoveryEnabled === 'boolean') {
+    applyRecoveryConfig({ enabled: init.recoveryEnabled });
+  }
   applyConfettiDots(init.confettiDots === true);
   scheduleIdleClip();
 
@@ -2573,6 +2827,9 @@ function initMusic(music) {
     onDanceStart: () => {
       musicDancing = true;
       cancelGracefulDanceExit(); // music is back — no exit to finish
+      // v6.3.0: a recovery sequence in progress owns the stage — she
+      // rests through the music; dancing resumes via the get-up exit.
+      if (recoveryActive()) return;
       // v6.0.1: draw from the current BPM lane's pool (never the same
       // pick twice running) and arm the ~25s session re-draw. Tier
       // changes mid-dance re-assert danceState() (the current pick,
@@ -2583,7 +2840,7 @@ function initMusic(music) {
     onDanceTier: (tier) => {
       danceTier = tier;
       // Smooth crossfade: playState dual-video swaps with fade (styles.css .clip).
-      if (musicDancing && pendingCount === 0 && Date.now() > overrideUntil) {
+      if (musicDancing && pendingCount === 0 && Date.now() > overrideUntil && !recoveryActive()) {
         playState(danceState());
       }
     },

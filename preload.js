@@ -87,6 +87,11 @@ contextBridge.exposeInMainWorld('mocha', {
   danceToggles: () => ipcRenderer.invoke('mocha:dance-toggles'),
   danceSetDisabled: (key, disabled) =>
     ipcRenderer.invoke('mocha:dance-set-disabled', { key, disabled: !!disabled }),
+  // v6.3.0 recovery break (Studio card + renderer wander suppression)
+  recoveryState: () => ipcRenderer.invoke('mocha:recovery-state'),
+  recoverySetEnabled: (enabled) =>
+    ipcRenderer.invoke('mocha:recovery-set-enabled', { enabled: !!enabled }),
+  recoveryReport: (active) => ipcRenderer.send('mocha:recovery-active', { active: !!active }),
   dreamsList: () => ipcRenderer.invoke('mocha:dreams-list'),
   // v5.3 hero startup overlay
   heroDone: () => ipcRenderer.send('mocha:hero-done'),
@@ -148,6 +153,8 @@ contextBridge.exposeInMainWorld('mocha', {
       'mocha:outfit',
       // v6.1.4: dance toggle pushes (config.disabledDances) to the pet.
       'mocha:dance-config',
+      // v6.3.0: recovery toggle pushes (config.recoveryEnabled) to the pet.
+      'mocha:recovery-config',
     ];
     if (!allowed.includes(channel)) return;
     ipcRenderer.on(channel, (_e, payload) => handler(payload));
