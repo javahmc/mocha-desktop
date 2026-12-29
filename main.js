@@ -25,6 +25,7 @@ const { spawn } = require('child_process');
 const updater = require('./modules/updater');
 const lifecycle = require('./modules/privacy-lifecycle');
 const diagnostics = require('./modules/diagnostics');
+const aquariumIo = require('./modules/aquarium-state-io');
 const geometry = require('./modules/geometry');
 // Music dancing creates an AudioContext from a tray/IPC action, not a page
 // click; without this Chromium leaves it suspended. music.js also unlocks
@@ -228,6 +229,7 @@ const DEFAULT_CONFIG = {
   ambientParallax: true,
   ambientDisplayId: 0,           // 0 = primary display
   ambientScene: 'cheeks',        // last ambient scene id
+  aquariumEnabled: true,         // M1 Aquarium Mode (ChatGPT-reviewed design); v6.4.0 ships it visible in the Ambient menu (Coffee's ruling 2026-12-29)
   // v4 music-reactive dancing (#1 priority, Coffee 2026-12-26)
   // v6.2.1: musicEnabled is the DANCE gate only — her ears + the BPM
   // bounce run regardless; tray Ctrl+Shift+D flips dancing.
@@ -365,6 +367,7 @@ let wardrobeWin = null;  // v5.6 Wardrobe + Dream Journal window
 let privacyWin = null;   // v5.4 Privacy Dashboard window
 let heroWin = null;      // v5.3 hero startup overlay
 let ambientWin = null;   // v3 fullscreen ambient window
+let aquariumWin = null;  // M1 Aquarium fullscreen window (separate from ambient)
 let tray = null;
 let config = { ...DEFAULT_CONFIG };
 let state = {
@@ -1734,6 +1737,12 @@ function buildMenu() {
           click: toggleAmbient,
         },
         {
+          // M1 Aquarium: hidden entirely while the flag is off (T1).
+          label: aquariumWin && !aquariumWin.isDestroyed() ? 'Exit Aquarium Mode' : 'Aquarium Mode (her room)',
+          visible: !!config.aquariumEnabled,
+          click: toggleAquarium,
+        },
+        {
           label: 'Random scene switching (day/night aware)',
           type: 'checkbox',
           checked: !!config.ambientRandom,
@@ -2657,6 +2666,8 @@ function ambientPrefs() {
 }
 
 function openAmbient() {
+  // M1 exclusivity: one fullscreen environment at a time.
+  if (typeof aquariumWin !== 'undefined' && aquariumWin && !aquariumWin.isDestroyed()) closeAquarium();
   if (ambientWin && !ambientWin.isDestroyed()) { ambientWin.focus(); return; }
   const displays = screen.getAllDisplays();
   const display = displays.find((d) => d.id === config.ambientDisplayId)
@@ -2737,6 +2748,73 @@ function toggleAmbient() {
 
 ipcMain.handle('mocha:ambient-init', () => ambientPrefs());
 ipcMain.on('mocha:ambient-exit', closeAmbient);
+
+/* ---------- M1 Aquarium Mode (isolated; flag-gated; see
+ * ~/workspace/aquarium/AQUARIUM-M1.md + AQUARIUM-DESIGN.md) ----------
+ * Entry functions enforce config.aquariumEnabled themselves (not
+ * just the tray). Dedicated preload (aquarium-preload.js) exposes
+ * ONLY the 3 aquarium channels (C1). One fullscreen environment at
+ * a time: opening Aquarium closes Ambient and vice versa. */
+function openAquarium() {
+  if (!config.aquariumEnabled) return; // flag enforced in main (C-corrections)
+  if (aquariumWin && !aquariumWin.isDestroyed()) { aquariumWin.focus(); return; }
+  if (ambientWin && !ambientWin.isDestroyed()) closeAmbient(); // exclusivity
+  const displays = screen.getAllDisplays();
+  const display = displays.find((d) => d.id === config.ambientDisplayId)
+    || screen.getPrimaryDisplay();
+  aquariumWin = new BrowserWindow({
+    ...display.bounds,
+    frame: false,
+    fullscreen: true,
+    resizable: false,
+    backgroundColor: '#000000',
+    autoHideMenuBar: true,
+    show: false,
+    webPreferences: {
+      preload: path.join(__dirname, 'aquarium-preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true, // F4/C1: verified compatible with the dedicated preload at T0
+      webSecurity: true,
+      allowRunningInsecureContent: false,
+    },
+  });
+  aquariumWin.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  aquariumWin.webContents.on('will-navigate', (e, url) => {
+    if (url !== aquariumWin.webContents.getURL()) e.preventDefault();
+  });
+  aquariumWin.loadFile(path.join(__dirname, 'renderer', 'aquarium.html'));
+  aquariumWin.once('ready-to-show', () => {
+    if (!aquariumWin || aquariumWin.isDestroyed()) return;
+    aquariumWin.show();
+    if (win && !win.isDestroyed()) win.hide(); // pet steps aside, as in ambient
+    refreshTrayMenu();
+  });
+  aquariumWin.on('closed', () => {
+    aquariumWin = null;
+    if (!quitting && !(typeof bossKey !== 'undefined' && bossKey && bossKey.isHidden())) showPet();
+    refreshTrayMenu();
+  });
+}
+
+function closeAquarium() {
+  if (aquariumWin && !aquariumWin.isDestroyed()) aquariumWin.close();
+}
+
+function toggleAquarium() {
+  if (!config.aquariumEnabled) return; // flag enforced in main
+  if (aquariumWin && !aquariumWin.isDestroyed()) closeAquarium();
+  else openAquarium();
+}
+
+// The entire Aquarium IPC surface (C1): state load/save + exit,
+// registered by the pure-Node io module so helpers tests execute
+// the real handlers headlessly.
+aquariumIo.registerHandlers(ipcMain, {
+  dir: userDataDir(),
+  log: (...a) => console.log(...a),
+  onExit: closeAquarium,
+});
 ipcMain.on('mocha:ambient-input', () => {
   // Any input in super-idle ambient wakes her (AFK module owns its wake;
   // music-triggered dance party exits here directly).

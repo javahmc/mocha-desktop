@@ -1,0 +1,84 @@
+/* Mocha Aquarium — M1 stage. The stage is a 16:9 box letterboxed
+ * into the fullscreen window; every layer is positioned in % of the
+ * 2560x1440 painting so geometry survives any display size. */
+html, body {
+  margin: 0; padding: 0; height: 100%; background: #000; overflow: hidden;
+  font-family: "Segoe UI", system-ui, sans-serif; color: #f5e9f2;
+  -webkit-user-select: none; user-select: none;
+}
+#stage {
+  position: absolute; left: 50%; top: 50%;
+  transform: translate(-50%, -50%);
+  aspect-ratio: 16 / 9;
+  width: min(100vw, 177.78vh); height: min(56.25vw, 100vh);
+  overflow: hidden; background: #0b0510;
+}
+#room, #variant {
+  position: absolute; inset: 0; width: 100%; height: 100%;
+  object-fit: cover; pointer-events: none;
+}
+#variant { opacity: 0; transition: opacity 350ms ease; }
+#variant.on { opacity: 1; }
+
+.char, #still {
+  position: absolute; left: 0; top: 0;
+  pointer-events: none;
+  /* FALLBACK unify grade (CSS approximation of the proof recipe —
+   * channel gains + pink-magenta wash + saturation). Used only
+   * when the WebGL treatment grade is unavailable; the primary
+   * path is aquarium-grade.js (the approved treatment stack). */
+  filter: saturate(1.02) hue-rotate(-4deg) brightness(1.01) contrast(0.99);
+  opacity: 0; transition: opacity 450ms ease;
+}
+.char.active, #still.active { opacity: 1; }
+.char.flip, #still.flip { scale: -1 1; }
+
+/* WebGL grade canvas: same geometry/flip treatment as the videos
+ * it replaces. In gl-on mode the raw videos are texture sources
+ * only (invisible); the still fallback also yields to the canvas. */
+#grade {
+  position: absolute; left: 0; top: 0;
+  pointer-events: none;
+  opacity: 0; transition: opacity 450ms ease;
+}
+#grade.active { opacity: 1; }
+#grade.flip { scale: -1 1; }
+#stage.gl-on .char, #stage.gl-on #still { opacity: 0 !important; transition: none; }
+
+/* Grounding: three stacked ellipses of the approved treatment
+ * (cast / AO pool / contact — model.treatmentShadowSpec). The
+ * container only positions; each part carries its own fill + blur
+ * (blur set from JS at room scale). */
+#shadow { position: absolute; inset: 0; pointer-events: none; }
+.shadowPart {
+  position: absolute; border-radius: 50%;
+  pointer-events: none; transform: translate(-50%, -50%);
+}
+
+/* Unifying grain: one shared surface over painting + character.
+ * Fine noise (the recipe's sigma ~3.2) plus a faint low-frequency
+ * mottle (the recipe's +-2 low-freq component) as soft blotches. */
+#grain {
+  position: absolute; inset: 0; pointer-events: none; opacity: 0.05;
+  mix-blend-mode: overlay;
+  background-image:
+    radial-gradient(ellipse 60% 45% at 22% 30%, rgba(255,255,255,0.55) 0%, rgba(255,255,255,0) 70%),
+    radial-gradient(ellipse 55% 50% at 78% 68%, rgba(0,0,0,0.5) 0%, rgba(0,0,0,0) 70%),
+    radial-gradient(ellipse 40% 35% at 55% 12%, rgba(0,0,0,0.35) 0%, rgba(0,0,0,0) 70%),
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='240' height='240'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='2'/%3E%3C/filter%3E%3Crect width='240' height='240' filter='url(%23n)'/%3E%3C/svg%3E");
+}
+
+.hotspot { position: absolute; cursor: pointer; background: transparent; }
+.hotspot:hover { outline: 1px dashed rgba(255, 190, 230, 0.25); outline-offset: -1px; }
+
+#hint {
+  position: absolute; left: 50%; bottom: 1.2%; transform: translateX(-50%);
+  font-size: 13px; letter-spacing: 0.04em; color: rgba(245, 233, 242, 0.55);
+  text-shadow: 0 1px 4px rgba(0,0,0,0.8); pointer-events: none;
+  transition: opacity 1.2s ease;
+}
+#degraded {
+  position: absolute; right: 1%; bottom: 1.2%;
+  font-size: 12px; color: rgba(255, 170, 190, 0.85);
+  text-shadow: 0 1px 4px rgba(0,0,0,0.9); pointer-events: none;
+}

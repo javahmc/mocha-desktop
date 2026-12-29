@@ -19,6 +19,7 @@
   "ambientParticles": true,
   "ambientParallax": true,
   "ambientDisplayId": 0,
+  "aquariumEnabled": true,
   "musicEnabled": true,
   "musicSource": "system",
   "musicSensitivity": 0.6,

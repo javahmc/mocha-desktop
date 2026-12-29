@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; media-src 'self'; font-src 'self'; connect-src 'none'">
+<title>Mocha Aquarium</title>
+<link rel="stylesheet" href="aquarium.css">
+</head>
+<body>
+  <div id="stage" hidden>
+    <img id="room" src="../assets/aquarium/room-main.webp" alt="">
+    <img id="variant" src="../assets/aquarium/room-fridge-open.webp" alt="">
+    <div id="shadow">
+      <div class="shadowPart" id="shadowCast"></div>
+      <div class="shadowPart" id="shadowAo"></div>
+      <div class="shadowPart" id="shadowContact"></div>
+    </div>
+    <img id="still" src="../assets/mocha-still.webp" alt="" hidden>
+    <video id="charA" class="char" muted loop playsinline></video>
+    <video id="charB" class="char" muted loop playsinline></video>
+    <canvas id="grade"></canvas>
+    <div id="grain"></div>
+    <div id="fridgeHotspot" class="hotspot" title="Fridge"></div>
+    <div id="bedHotspot" class="hotspot zone" title="Bed"></div>
+    <div id="kitchenHotspot" class="hotspot zone" title="Kitchen"></div>
+    <div id="hint">click her zones to send her walking &nbsp;·&nbsp; F fridge &nbsp;·&nbsp; Esc to exit</div>
+    <div id="degraded" hidden>fridge art degraded — state still tracked (see diagnostics)</div>
+  </div>
+  <script src="aquarium-state.js"></script>
+  <script src="aquarium-model.js"></script>
+  <script src="aquarium-grade.js"></script>
+  <script src="aquarium.js"></script>
+</body>
+</html>
