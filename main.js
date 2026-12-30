@@ -26,6 +26,7 @@ const updater = require('./modules/updater');
 const lifecycle = require('./modules/privacy-lifecycle');
 const diagnostics = require('./modules/diagnostics');
 const aquariumIo = require('./modules/aquarium-state-io');
+const fullscreenExperiences = require('./modules/fullscreen-experiences');
 const geometry = require('./modules/geometry');
 // Music dancing creates an AudioContext from a tray/IPC action, not a page
 // click; without this Chromium leaves it suspended. music.js also unlocks
@@ -230,6 +231,8 @@ const DEFAULT_CONFIG = {
   ambientDisplayId: 0,           // 0 = primary display
   ambientScene: 'cheeks',        // last ambient scene id
   aquariumEnabled: true,         // M1 Aquarium Mode (ChatGPT-reviewed design); v6.4.0 ships it visible in the Ambient menu (Coffee's ruling 2026-12-29)
+  aquariumCamera: true,          // Alive update: follow camera default (in-stage C key / tray flips it; passed to the window via loadFile query)
+  aquariumRoomLife: true,        // Alive update: room micro-motion default (in-stage L key / tray flips it)
   // v4 music-reactive dancing (#1 priority, Coffee 2026-12-26)
   // v6.2.1: musicEnabled is the DANCE gate only — her ears + the BPM
   // bounce run regardless; tray Ctrl+Shift+D flips dancing.
@@ -1743,6 +1746,39 @@ function buildMenu() {
           click: toggleAquarium,
         },
         {
+          // Alive update: durable defaults for the Aquarium
+          // window (applied at open via loadFile query; while the
+          // window is open the flip is also applied live through
+          // main's own executeJavaScript — the page's IPC surface
+          // stays exactly 3 channels).
+          label: 'Aquarium follow camera',
+          type: 'checkbox',
+          visible: !!config.aquariumEnabled,
+          checked: config.aquariumCamera !== false,
+          click: () => {
+            config.aquariumCamera = config.aquariumCamera === false;
+            saveConfig(); refreshTrayMenu();
+            if (aquariumWin && !aquariumWin.isDestroyed()) {
+              aquariumWin.webContents.executeJavaScript(
+                `window.__aquarium && window.__aquarium.setCameraEnabled(${config.aquariumCamera})`).catch(() => {});
+            }
+          },
+        },
+        {
+          label: 'Aquarium room life (TV glow, weather glass…)',
+          type: 'checkbox',
+          visible: !!config.aquariumEnabled,
+          checked: config.aquariumRoomLife !== false,
+          click: () => {
+            config.aquariumRoomLife = config.aquariumRoomLife === false;
+            saveConfig(); refreshTrayMenu();
+            if (aquariumWin && !aquariumWin.isDestroyed()) {
+              aquariumWin.webContents.executeJavaScript(
+                `window.__aquarium && window.__aquarium.setRoomLifeEnabled(${config.aquariumRoomLife})`).catch(() => {});
+            }
+          },
+        },
+        {
           label: 'Random scene switching (day/night aware)',
           type: 'checkbox',
           checked: !!config.ambientRandom,
@@ -2665,9 +2701,22 @@ function ambientPrefs() {
   };
 }
 
+/* Snapshot of which fullscreen experiences are open right now —
+ * the input to every exclusivity decision (modules/fullscreen-
+ * experiences.js; executed by helpers/test-experience-exclusivity). */
+function openExperiences() {
+  return {
+    ambient: !!(ambientWin && !ambientWin.isDestroyed()),
+    aquarium: !!(typeof aquariumWin !== 'undefined' && aquariumWin && !aquariumWin.isDestroyed()),
+  };
+}
+
 function openAmbient() {
-  // M1 exclusivity: one fullscreen environment at a time.
-  if (typeof aquariumWin !== 'undefined' && aquariumWin && !aquariumWin.isDestroyed()) closeAquarium();
+  // Exclusivity: one fullscreen environment at a time — opening
+  // Ambient replaces the Aquarium (explicit openers only; the
+  // automated super-idle paths stand down instead, see
+  // enterSuperIdleAmbient).
+  if (fullscreenExperiences.planOpen('ambient', openExperiences()).close === 'aquarium') closeAquarium();
   if (ambientWin && !ambientWin.isDestroyed()) { ambientWin.focus(); return; }
   const displays = screen.getAllDisplays();
   const display = displays.find((d) => d.id === config.ambientDisplayId)
@@ -2758,7 +2807,7 @@ ipcMain.on('mocha:ambient-exit', closeAmbient);
 function openAquarium() {
   if (!config.aquariumEnabled) return; // flag enforced in main (C-corrections)
   if (aquariumWin && !aquariumWin.isDestroyed()) { aquariumWin.focus(); return; }
-  if (ambientWin && !ambientWin.isDestroyed()) closeAmbient(); // exclusivity
+  if (fullscreenExperiences.planOpen('aquarium', openExperiences()).close === 'ambient') closeAmbient(); // exclusivity
   const displays = screen.getAllDisplays();
   const display = displays.find((d) => d.id === config.ambientDisplayId)
     || screen.getPrimaryDisplay();
@@ -2783,7 +2832,14 @@ function openAquarium() {
   aquariumWin.webContents.on('will-navigate', (e, url) => {
     if (url !== aquariumWin.webContents.getURL()) e.preventDefault();
   });
-  aquariumWin.loadFile(path.join(__dirname, 'renderer', 'aquarium.html'));
+  // Alive update: the camera/room-life defaults ride the loadFile
+  // query — the dedicated preload stays exactly 3 channels (F4).
+  aquariumWin.loadFile(path.join(__dirname, 'renderer', 'aquarium.html'), {
+    query: {
+      camera: config.aquariumCamera === false ? '0' : '1',
+      roomlife: config.aquariumRoomLife === false ? '0' : '1',
+    },
+  });
   aquariumWin.once('ready-to-show', () => {
     if (!aquariumWin || aquariumWin.isDestroyed()) return;
     aquariumWin.show();
@@ -3857,7 +3913,14 @@ function moodAmbientPrefs() {
   }
 }
 function enterSuperIdleAmbient(trigger) {
-  if (ambientWin && !ambientWin.isDestroyed()) return false;
+  /* Automated openers stand down when ANY fullscreen experience
+   * is open — including the Aquarium (6.4.1 Defect 5). The
+   * Aquarium IS an AFK surface: a user watching it has already
+   * reached the AFK destination, so the sleep scenes must never
+   * replace it just because the mouse went quiet. (v6.4.0 checked
+   * only the ambient window here, so the AFK/music super-idle
+   * fired openAmbient() straight over the aquarium.) */
+  if (fullscreenExperiences.autoOpenBlocked(openExperiences())) return false;
   if (effectiveMood(trigger) === 'off') return false;
   superIdleAmbient = trigger;
   openAmbient();
@@ -3877,7 +3940,14 @@ const afkSuperIdle = createAfkSuperIdle({
   powerMonitor,
   enterAmbient: () => enterSuperIdleAmbient('afk'),
   exitAmbient: () => exitSuperIdleAmbient('afk-wake'),
-  isAmbientOpen: () => !!(ambientWin && !ambientWin.isDestroyed()),
+  /* The module's "ambient open" means "a fullscreen experience
+   * surface is already up" — since 6.4.1 that includes the
+   * Aquarium (Defect 5). Wiring it ambient-only in v6.4.0 made
+   * the aquarium invisible to the AFK logic, which then fired
+   * the sleep scenes over it. The module only ever EXITS
+   * ambient it opened itself (its own state machine), so
+   * reporting the aquarium here can never make it close one. */
+  isAmbientOpen: () => fullscreenExperiences.autoOpenBlocked(openExperiences()),
   isBusy: () => {
     const reason = userBusyReason();
     if (reason) return { busy: true, reason };
@@ -4078,6 +4148,7 @@ function superIdleTick() {
   if (idleSec < 300) return; // Coffee is around; pet dance is enough
   if (userBusyReason()) return;
   if (ambientWin && !ambientWin.isDestroyed()) return;
+  if (aquariumWin && !aquariumWin.isDestroyed()) return; // Aquarium is an AFK surface — stand down (6.4.1 Defect 5)
   if (effectiveMood('music') !== 'dance') return;
   send('mocha:quip', 'Music\'s been going a while… taking this fullscreen ♪');
   enterSuperIdleAmbient('music');

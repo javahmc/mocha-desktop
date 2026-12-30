@@ -3,33 +3,56 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; media-src 'self'; font-src 'self'; connect-src 'none'">
+<!-- CSP: local assets only; the single remote exception is the
+     Open-Meteo weather API the app already uses (weather-window.js),
+     so the aquarium glass can carry Orlando's real sky. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; media-src 'self'; font-src 'self'; connect-src https://api.open-meteo.com">
 <title>Mocha Aquarium</title>
 <link rel="stylesheet" href="aquarium.css">
+<link rel="stylesheet" href="weather-window.css">
 </head>
 <body>
   <div id="stage" hidden>
-    <img id="room" src="../assets/aquarium/room-main.webp" alt="">
-    <img id="variant" src="../assets/aquarium/room-fridge-open.webp" alt="">
-    <div id="shadow">
-      <div class="shadowPart" id="shadowCast"></div>
-      <div class="shadowPart" id="shadowAo"></div>
-      <div class="shadowPart" id="shadowContact"></div>
+    <!-- #world: EVERYTHING that belongs to the room (painting,
+         variants, room life, weather glass, her) lives in here so
+         the follow camera can transform the whole world as ONE
+         locked unit — compositing, perspective and hotspot math
+         stay exactly consistent at any zoom (Alive update). -->
+    <div id="world">
+      <img id="room" src="../assets/aquarium/room-main.webp" alt="">
+      <img id="variant" src="../assets/aquarium/room-fridge-open.webp" alt="">
+      <div id="glassFx" style="--mw-z: 0"></div>
+      <canvas id="lifeCanvas" width="1280" height="720"></canvas>
+      <div id="tvGlow"></div>
+      <canvas id="tvScreen" width="252" height="155"></canvas>
+      <div id="shadow">
+        <div class="shadowPart" id="shadowCast"></div>
+        <div class="shadowPart" id="shadowAo"></div>
+        <div class="shadowPart" id="shadowContact"></div>
+      </div>
+      <img id="still" src="../assets/mocha-still.webp" alt="" hidden>
+      <video id="charA" class="char" muted loop playsinline></video>
+      <video id="charB" class="char" muted loop playsinline></video>
+      <canvas id="grade"></canvas>
+      <div id="fridgeHotspot" class="hotspot" title="Fridge"></div>
+      <div id="bedHotspot" class="hotspot zone" title="Bed"></div>
+      <div id="kitchenHotspot" class="hotspot zone" title="Kitchen"></div>
     </div>
-    <img id="still" src="../assets/mocha-still.webp" alt="" hidden>
-    <video id="charA" class="char" muted loop playsinline></video>
-    <video id="charB" class="char" muted loop playsinline></video>
-    <canvas id="grade"></canvas>
     <div id="grain"></div>
-    <div id="fridgeHotspot" class="hotspot" title="Fridge"></div>
-    <div id="bedHotspot" class="hotspot zone" title="Bed"></div>
-    <div id="kitchenHotspot" class="hotspot zone" title="Kitchen"></div>
-    <div id="hint">click her zones to send her walking &nbsp;·&nbsp; F fridge &nbsp;·&nbsp; Esc to exit</div>
+    <div id="controls">
+      <button id="ctlCamera" class="ctl" title="Follow camera (C)">Camera</button>
+      <button id="ctlLife" class="ctl" title="Room life (L)">Room life</button>
+      <button id="ctlWide" class="ctl" title="Full room view (0)">Full room</button>
+    </div>
+    <div id="hint">click her zones to send her walking &nbsp;·&nbsp; F fridge &nbsp;·&nbsp; 0 full room &nbsp;·&nbsp; C camera &nbsp;·&nbsp; L room life &nbsp;·&nbsp; Esc to exit</div>
     <div id="degraded" hidden>fridge art degraded — state still tracked (see diagnostics)</div>
   </div>
+  <script src="weather-window.js"></script>
   <script src="aquarium-state.js"></script>
   <script src="aquarium-model.js"></script>
   <script src="aquarium-grade.js"></script>
+  <script src="aquarium-camera.js"></script>
+  <script src="aquarium-life.js"></script>
   <script src="aquarium.js"></script>
 </body>
 </html>

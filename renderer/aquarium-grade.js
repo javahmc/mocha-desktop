@@ -8,8 +8,11 @@
  * Pipeline (two passes over the character layer):
  *   Pass A (grade): proof grade (matte tighten, channel gains,
  *     wash, saturation) -> step 1 value integration (lum gain +
- *     highlight shoulder, saturation pull, shadow tint) -> step 2
- *     light wrap (warm lift, cool dim, cool rim) with per-zone aim.
+ *     highlight shoulder, saturation pull, shadow tint) -> step 1b
+ *     interior alpha floor (6.4.1 Defect 4: weak interior keying
+ *     raised toward its opaque neighborhood; edges untouched) ->
+ *     step 2 light wrap (warm lift, cool dim, cool rim) with
+ *     per-zone aim.
  *   Pass B (finish): step 5a surface softening (gaussian blend),
  *     step 3 edge melt (alpha feather + band fade). The offline
  *     band blend pushes composited edge pixels toward the room
@@ -102,9 +105,44 @@
     uniform float uWarmBase; uniform float uWarmX; uniform float uWarmY;
     uniform vec3 uCoolDim; uniform float uCoolAmt; uniform float uCoolA; uniform float uCoolB;
     uniform vec3 uRimColor; uniform float uRimAmt; uniform float uRimSide;
+    uniform float uFloorStrength; uniform float uFloorLo; uniform float uFloorHi;
+    uniform vec3 uFloorRadii;
+    uniform float uDilateStrength;
 
     float lum(vec3 c){ return dot(c, vec3(0.299, 0.587, 0.114)); }
     float tightA(float a){ return clamp((a - uMatteT) / (1.0 - uMatteT), 0.0, 1.0); }
+    float tightAt(vec2 uv){ return tightA(texture2D(uTex, uv).a); }
+    // Radius-2 micro-dilation of the tightened alpha: max over
+    // the full 5x5 neighborhood (8 taps at 1 texel, 16 at 2).
+    float dilateA(vec2 uv){
+      float m = 0.0;
+      for (int i = -2; i <= 2; i++) {
+        for (int j = -2; j <= 2; j++) {
+          if (i == 0 && j == 0) continue;
+          m = max(m, tightAt(uv + vec2(float(i) * uTexel.x, float(j) * uTexel.y)));
+        }
+      }
+      return m;
+    }
+    float ringAvg(vec2 uv, float r){
+      vec2 t = uTexel * r;
+      float s = 0.0;
+      s += tightAt(uv + vec2(t.x, 0.0));
+      s += tightAt(uv + vec2(-t.x, 0.0));
+      s += tightAt(uv + vec2(0.0, t.y));
+      s += tightAt(uv + vec2(0.0, -t.y));
+      s += tightAt(uv + vec2(t.x, t.y) * 0.7071);
+      s += tightAt(uv + vec2(t.x, -t.y) * 0.7071);
+      s += tightAt(uv + vec2(-t.x, t.y) * 0.7071);
+      s += tightAt(uv + vec2(-t.x, -t.y) * 0.7071);
+      return s / 8.0;
+    }
+    // How opaque her surroundings are, near-to-far (0.5/0.3/0.2).
+    float neighAlpha(vec2 uv){
+      return ringAvg(uv, uFloorRadii.x) * 0.5
+           + ringAvg(uv, uFloorRadii.y) * 0.3
+           + ringAvg(uv, uFloorRadii.z) * 0.2;
+    }
     float rimAt(vec2 uv){
       float aC = tightA(texture2D(uTex, uv).a);
       float aN = tightA(texture2D(uTex, uv - vec2(uTexel.x * uRimSide, 0.0)).a);
@@ -114,6 +152,28 @@
     void main(){
       vec4 src = texture2D(uTex, vUv);
       float a1 = tightA(src.a);
+      // step 1b: interior alpha floor (6.4.1 Defect 4), two parts.
+      // (i) Micro-dilation: the shipped clips' weakness lives in
+      // thin structures — loc strands, laces, shoe detail — whose
+      // keyed alpha is porous (measured: idle-breathing interior
+      // 14.8% of pixels < 200 alpha, walk 16.9%). Blending the
+      // tightened alpha toward its radius-2 max lets a strand
+      // pixel inherit the strongest nearby alpha and read solid.
+      // Gaps wider than the kernel stay open (verified offline:
+      // enclosed-gap cores stay at alpha ~0), and the silhouette
+      // only grows by the kernel radius before the finish pass
+      // re-feathers it.
+      float dil = dilateA(vUv);
+      a1 = mix(a1, max(a1, dil), uDilateStrength);
+      // (ii) Hole fill: where the surrounding alpha is near-opaque
+      // this pixel is deep interior, so a weak key there is a
+      // hole, not an edge: raise it toward the neighborhood
+      // value. Near real edges the neighborhood is mixed, the
+      // smoothstep stays ~0, and the finish pass's edge melt
+      // sees the original soft edge.
+      float aN = neighAlpha(vUv);
+      float interior = smoothstep(uFloorLo, uFloorHi, aN);
+      a1 = mix(a1, max(a1, aN), interior * uFloorStrength);
       // proof grade (composite.py): gains, wash, saturation
       vec3 rgb = src.rgb * uGains;
       rgb = mix(rgb, uWash, uWashAmt);
@@ -300,6 +360,7 @@
       params: null,
       running: false,
       lastUpload: [0, 0],     // video.currentTime at last upload, per source
+      uploaded: [false, false], // per-slot: a frame reached the texture
     };
 
     function setParams(p) { state.params = p; }
@@ -308,12 +369,14 @@
       state.sources = [video, null];
       state.mix = 0; state.mixAnim = null;
       state.lastUpload = [0, 0];
+      state.uploaded = [false, false];
     }
     function crossfadeTo(video, durMs) {
       if (!state.sources[0] || state.sources[0] === video) { setSource(video); return; }
       state.sources = [state.sources[0], video];
       state.mixAnim = { from: state.mix, to: 1, start: performance.now(), dur: Math.max(1, durMs || 450) };
       state.lastUpload[1] = 0;
+      state.uploaded[1] = false;
     }
 
     function upload(idx) {
@@ -324,6 +387,7 @@
       try { gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, v); }
       catch (err) { return false; }
       state.lastUpload[idx] = v.currentTime;
+      state.uploaded[idx] = true;
       return true;
     }
 
@@ -364,6 +428,11 @@
       gl.uniform3f(u('uRimColor'), ...p.rimColor);
       gl.uniform1f(u('uRimAmt'), p.rimAmt);
       gl.uniform1f(u('uRimSide'), p.rimSide);
+      gl.uniform1f(u('uDilateStrength'), p.dilateStrength);
+      gl.uniform1f(u('uFloorStrength'), p.floorStrength);
+      gl.uniform1f(u('uFloorLo'), p.floorLo);
+      gl.uniform1f(u('uFloorHi'), p.floorHi);
+      gl.uniform3f(u('uFloorRadii'), ...p.floorRadii);
       gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
     }
 
@@ -395,19 +464,28 @@
       if (!state.params || !state.sources[0]) return false;
       resize();
       if (!targets) return false;
-      if (state.mixAnim) {
+      const upA = upload(0);
+      const upB = state.sources[1] ? upload(1) : false;
+      if (state.mixAnim && state.uploaded[1]) {
+        // Crossfade gate (6.4.1): the mix may only advance once
+        // the incoming clip has actually produced a frame into
+        // its texture. Advancing (or worse, completing the swap)
+        // on a slow-decoding clip mixed toward — then promoted —
+        // a blank texture, and the character vanished until the
+        // clip's first frame landed. Holding at `from` keeps the
+        // outgoing clip on screen meanwhile; the swap below only
+        // ever promotes an uploaded texture.
         const t = Math.min(1, (now - state.mixAnim.start) / state.mixAnim.dur);
         state.mix = state.mixAnim.from + (state.mixAnim.to - state.mixAnim.from) * t;
         if (t >= 1) {
           state.sources = [state.sources[1], null];
           state.mix = 0; state.mixAnim = null;
           state.lastUpload = [state.lastUpload[1], 0];
+          state.uploaded = [true, false];
           const tmp = srcTex[0]; srcTex[0] = srcTex[1]; srcTex[1] = tmp;
           const tf = targets.list[0]; targets.list[0] = targets.list[1]; targets.list[1] = tf;
         }
       }
-      const upA = upload(0);
-      const upB = state.sources[1] ? upload(1) : false;
       if (!upA && !upB && state.renderedOnce) {
         // No fresh frame (paused video): the last render still
         // stands unless params changed — re-render cheaply anyway

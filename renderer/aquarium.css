@@ -13,12 +13,34 @@ html, body {
   width: min(100vw, 177.78vh); height: min(56.25vw, 100vh);
   overflow: hidden; background: #0b0510;
 }
+/* The world: every room layer lives here so the follow camera
+ * (aquarium-camera.js, driven from aquarium.js) can transform the
+ * room + Mocha + hotspots as ONE locked unit. Geometry inside is
+ * unchanged — children still position in % of the room box. */
+#world {
+  position: absolute; inset: 0;
+  transform-origin: 0 0;
+  will-change: transform;
+}
 #room, #variant {
   position: absolute; inset: 0; width: 100%; height: 100%;
   object-fit: cover; pointer-events: none;
 }
 #variant { opacity: 0; transition: opacity 350ms ease; }
 #variant.on { opacity: 1; }
+
+/* ---- room life (Alive update): light only, never objects ----
+ * All pointer-events: none; all below the character layers.
+ * #glassFx hosts the app's MochaWeather module (rain/stars/golden
+ * on the glass); its rect + pillar clip-path come from
+ * aquarium-life.js REGIONS via aquarium.js. */
+#glassFx { position: absolute; pointer-events: none; overflow: hidden; }
+#lifeCanvas { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+#tvGlow { position: absolute; pointer-events: none; mix-blend-mode: screen; }
+#tvScreen {
+  position: absolute; pointer-events: none;
+  mix-blend-mode: screen; opacity: 0.55; border-radius: 4px;
+}
 
 .char, #still {
   position: absolute; left: 0; top: 0;
@@ -70,6 +92,14 @@ html, body {
 
 .hotspot { position: absolute; cursor: pointer; background: transparent; }
 .hotspot:hover { outline: 1px dashed rgba(255, 190, 230, 0.25); outline-offset: -1px; }
+/* Stacking is EXPLICIT, never DOM-order luck (6.4.1 Defect 1): the
+ * kitchenette zone rect overlaps 87% of the fridge bbox, and as a
+ * later DOM sibling it silently swallowed every fridge click —
+ * she walked to the kitchenette instead, and once there the clicks
+ * no-oped. The fridge always wins inside its own bbox; zone
+ * hotspots keep the rest of their rects. */
+.hotspot.zone { z-index: 2; }
+#fridgeHotspot { z-index: 3; }
 
 #hint {
   position: absolute; left: 50%; bottom: 1.2%; transform: translateX(-50%);
@@ -81,4 +111,29 @@ html, body {
   position: absolute; right: 1%; bottom: 1.2%;
   font-size: 12px; color: rgba(255, 170, 190, 0.85);
   text-shadow: 0 1px 4px rgba(0,0,0,0.9); pointer-events: none;
+}
+
+/* In-stage controls (Alive update): session toggles for the
+ * follow camera + room life, and the Full room button. The
+ * durable defaults live in config (aquariumCamera /
+ * aquariumRoomLife, tray checkboxes); these reflect + flip the
+ * live session state. Stage-level UI — never inside #world, so
+ * the camera transform can't move them. */
+#controls {
+  position: absolute; left: 1%; bottom: 1.2%;
+  display: flex; gap: 6px; z-index: 10;
+  opacity: 0.55; transition: opacity 0.4s ease;
+}
+#controls:hover { opacity: 1; }
+.ctl {
+  font: 600 12px/1 "Segoe UI", system-ui, sans-serif; letter-spacing: 0.03em;
+  color: rgba(245, 233, 242, 0.75);
+  background: rgba(24, 10, 26, 0.55);
+  border: 1px solid rgba(255, 190, 230, 0.28);
+  border-radius: 999px; padding: 6px 12px; cursor: pointer;
+}
+.ctl:hover { border-color: rgba(255, 190, 230, 0.6); color: #fff; }
+.ctl.on {
+  color: #ffd7ee; border-color: rgba(255, 150, 210, 0.75);
+  background: rgba(90, 25, 70, 0.55);
 }

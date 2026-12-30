@@ -20,6 +20,8 @@
   "ambientParallax": true,
   "ambientDisplayId": 0,
   "aquariumEnabled": true,
+  "aquariumCamera": true,
+  "aquariumRoomLife": true,
   "musicEnabled": true,
   "musicSource": "system",
   "musicSensitivity": 0.6,

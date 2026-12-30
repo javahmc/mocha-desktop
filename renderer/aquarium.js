@@ -3,6 +3,10 @@
  * Mocha Aquarium — M1 stage controller (T4/T5/T7) + the approved
  * integration treatment as a WebGL grade pass (aquarium-grade.js,
  * M1 close-out — replaces the CSS approximation, deviation 5).
+ * Alive update (Phase 2): the follow camera (aquarium-camera.js)
+ * transforms #world — room + Mocha + hotspots as one locked unit —
+ * and the room-life layer (aquarium-life.js) gives the room its
+ * own light: TV glow, projector, LED shimmer, weather glass.
  * Boot order is deliberate:
  *   1. Exit is bound FIRST — Esc / center-click always work, even
  *      if state loading or rendering fails (T8 exit-on-failure).
@@ -18,8 +22,16 @@
  */
 const M = window.AquariumModel;
 const stage = document.getElementById('stage');
+const worldEl = document.getElementById('world');
 const roomEl = document.getElementById('room');
 const variantEl = document.getElementById('variant');
+const glassEl = document.getElementById('glassFx');
+const lifeCanvas = document.getElementById('lifeCanvas');
+const tvGlowEl = document.getElementById('tvGlow');
+const tvScreenEl = document.getElementById('tvScreen');
+const ctlCamera = document.getElementById('ctlCamera');
+const ctlLife = document.getElementById('ctlLife');
+const ctlWide = document.getElementById('ctlWide');
 const shadowParts = {
   cast: document.getElementById('shadowCast'),
   ao: document.getElementById('shadowAo'),
@@ -33,9 +45,14 @@ const degradedEl = document.getElementById('degraded');
 const ASSETS = '../assets/';
 const IDLE_SUBSET = ['idle-breathing', 'idle-playful', 'idle-stretch', 'idle-bubblegum', 'idle-coffee'];
 const BASE_CLIP = 'idle-breathing';
+/* No-immediate-repeat idle memory (6.4.1 Defect 3): excludes the
+ * last 2 clips played — by the picker OR externally (walk
+ * arrivals) — via playClip's note() below. */
+const idlePicker = M.createIdlePicker(IDLE_SUBSET, 2);
 
 let store = null;
 let booted = false;
+let life = null; // aquarium-life.js room-life engine (Alive update)
 let activeVideo = 0;
 let currentClip = null;
 let currentZone = 'bed';
@@ -78,18 +95,72 @@ window.__aquariumGrade = {
   setParams: (p) => { if (grade && p) grade.setParams(p); },
 };
 
+/* ---------- session config (Alive update) ----------
+ * Durable defaults arrive from main via the loadFile query
+ * (?camera= / ?roomlife=, from config aquariumCamera /
+ * aquariumRoomLife — the dedicated preload stays exactly 3
+ * channels, F4). Absent params (harness, direct loads) default
+ * ON, matching the config defaults. In-stage controls flip the
+ * live session; tray checkboxes set the durable default. */
+const qs = new URLSearchParams(location.search);
+const camEnabledCfg = qs.get('camera') !== '0';
+const lifeEnabledCfg = qs.get('roomlife') !== '0';
+
+/* ---------- follow camera (Alive update, Part A) ----------
+ * aquarium-camera.js owns the decisions (rhythm, dead zones,
+ * transit rule); this driver only eases the applied transform
+ * toward the machine's target (exponential approach, tau 2.2s —
+ * at 60fps the zoom reads as a slow drift, never a snap) and
+ * writes it onto #world, the single locked unit. */
+const camera = window.AquariumCamera.createCamera({ model: M, enabled: camEnabledCfg, zoneId: 'bed' });
+const camApplied = { scale: 1, tx: 0, ty: 0 };
+let camTarget = { scale: 1, tx: 0, ty: 0 };
+let camFraming = window.AquariumCamera.WIDE_FRAMING;
+let camLastFrame = 0;
+function cameraLoop(now) {
+  requestAnimationFrame(cameraLoop);
+  const res = camera.tick(now, { zoneId: currentZone, walking });
+  camFraming = res.framing;
+  if (!booted || !stage.clientWidth || document.hidden) { camLastFrame = now; return; }
+  const dt = Math.min(250, camLastFrame ? now - camLastFrame : 16);
+  camLastFrame = now;
+  camTarget = window.AquariumCamera.framingToTransform(M, res.framing, stage.clientWidth, stage.clientHeight);
+  const a = 1 - Math.exp(-dt / 2200);
+  for (const k of ['scale', 'tx', 'ty']) {
+    camApplied[k] += (camTarget[k] - camApplied[k]) * a;
+    if (Math.abs(camTarget[k] - camApplied[k]) < (k === 'scale' ? 0.0005 : 0.05)) camApplied[k] = camTarget[k];
+  }
+  worldEl.style.transform =
+    `translate(${camApplied.tx.toFixed(2)}px, ${camApplied.ty.toFixed(2)}px) scale(${camApplied.scale.toFixed(4)})`;
+}
+requestAnimationFrame(cameraLoop);
+
+function reflectControls() {
+  ctlCamera.classList.toggle('on', camera.isEnabled());
+  ctlLife.classList.toggle('on', life ? life.isEnabled() : lifeEnabledCfg);
+}
+function setCameraEnabled(on) { camera.setEnabled(on); reflectControls(); }
+function setRoomLifeEnabled(on) { if (life) life.setEnabled(on); reflectControls(); }
+ctlCamera.addEventListener('click', (e) => { e.stopPropagation(); setCameraEnabled(!camera.isEnabled()); });
+ctlLife.addEventListener('click', (e) => { e.stopPropagation(); setRoomLifeEnabled(!(life && life.isEnabled())); });
+ctlWide.addEventListener('click', (e) => { e.stopPropagation(); camera.requestWide(); });
+
 /* ---------- exit first ---------- */
 let exitRequested = false;
 async function requestExit() {
   if (exitRequested) return;
   exitRequested = true;
   try { if (grade) grade.stop(); } catch (_) {}
+  try { if (life) life.stop(); } catch (_) {}
   try { if (store) await store.flush(); } catch (_) {}
   try { window.aquarium.exit(); } catch (_) {}
 }
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') requestExit();
   if ((e.key === 'f' || e.key === 'F') && booted && !walking) toggleFridge();
+  if (e.key === '0' && booted) camera.requestWide();
+  if ((e.key === 'c' || e.key === 'C') && booted) setCameraEnabled(!camera.isEnabled());
+  if ((e.key === 'l' || e.key === 'L') && booted) setRoomLifeEnabled(!(life && life.isEnabled()));
 });
 stage.addEventListener('click', (e) => {
   // Center click exits (ambient convention); hotspots stopPropagation.
@@ -176,6 +247,7 @@ function playClip(clipId, { flip = false } = {}) {
   setTimeout(() => { try { prev.pause(); } catch (_) {} }, 500);
   activeVideo = 1 - activeVideo;
   currentClip = clipId;
+  idlePicker.note(clipId); // every start joins the repeat-exclusion window
   stillEl.classList.remove('active');
   if (grade) {
     // Grade canvas carries the picture; videos are texture sources.
@@ -194,10 +266,7 @@ function playClip(clipId, { flip = false } = {}) {
 function idleRotation() {
   clearTimeout(idleTimer);
   idleTimer = setTimeout(() => {
-    if (!walking) {
-      const others = IDLE_SUBSET.filter((c) => c !== currentClip);
-      playClip(others[Math.floor(Math.random() * others.length)]);
-    }
+    if (!walking) playClip(idlePicker.next());
     idleRotation();
   }, 14000 + Math.random() * 6000);
 }
@@ -207,13 +276,21 @@ function walkTo(zoneId) {
   walking = true;
   const from = M.zoneDistance(currentZone);
   const to = M.zoneDistance(zoneId);
-  const dir = Math.sign(to.distance - from.distance) || 1;
+  /* Direction of TRAVEL along the path (+1 bed->kitchenette,
+   * -1 back). Facing derives from this composed with the segment
+   * direction via M.facingAt — v6.4.0 computed this value, never
+   * used it, and faced her by the segment's intrinsic direction
+   * instead, so every return leg moonwalked (6.4.1 Defect 2). */
+  const travelDir = Math.sign(to.distance - from.distance) || 1;
   // Walk clip on the active layer, looping, flipped per direction.
   const v = videos[activeVideo];
   v.src = ASSETS + 'walk-video.webm';
   v.onerror = () => { console.warn('[aquarium] walk clip failed'); walking = false; playClip(BASE_CLIP); };
   const p = v.play(); if (p) p.catch(() => {});
   currentClip = 'walk-video';
+  // Face the travel direction from the very first frame.
+  const startPos = M.pointAt(from.distance);
+  placeChar(startPos.x, startPos.y, 'walk-video', M.facingAt(from.distance, travelDir).flip);
   if (grade) {
     // Immediate source switch (the walk reuses the active layer,
     // no crossfade in the CSS path either); the wrap aim lerps
@@ -227,7 +304,7 @@ function walkTo(zoneId) {
     const t = Math.min(1, (now - start) / dur);
     const d = from.distance + (to.distance - from.distance) * t;
     const pos = M.pointAt(d);
-    placeChar(pos.x, pos.y, 'walk-video', M.flipFor(pos.dirX));
+    placeChar(pos.x, pos.y, 'walk-video', M.facingAt(d, travelDir).flip);
     if (grade) grade.setParams(window.AquariumGrade.paramsAtDistance(M, d));
     if (t < 1 && walking) { requestAnimationFrame(step); return; }
     currentZone = zoneId;
@@ -275,6 +352,15 @@ function placeHotspot(el, rect) {
   el.style.width = (rect.w / M.ROOM_W) * 100 + '%';
   el.style.height = (rect.h / M.ROOM_H) * 100 + '%';
 }
+/* Room-life layers take their rects from aquarium-life.js
+ * REGIONS (measured on the painting) — same % placement. */
+function placeLifeLayers() {
+  const R = window.AquariumLife.REGIONS;
+  placeHotspot(glassEl, R.GLASS);
+  glassEl.style.clipPath = R.GLASS_CLIP;
+  placeHotspot(tvGlowEl, R.TV_GLOW);
+  placeHotspot(tvScreenEl, R.TV_SCREEN);
+}
 placeHotspot(fridgeHotspot, M.FRIDGE.bbox);
 fridgeHotspot.addEventListener('click', (e) => { e.stopPropagation(); if (booted) toggleFridge(); });
 for (const [elId, zoneId] of [['bedHotspot', 'bed'], ['kitchenHotspot', 'kitchenette']]) {
@@ -295,6 +381,16 @@ for (const [elId, zoneId] of [['bedHotspot', 'bed'], ['kitchenHotspot', 'kitchen
       store, model: M, walkTo,
       getZone: () => currentZone,
       isWalking: () => walking,
+      camera: {
+        state: () => camera.getState(),
+        framing: () => camFraming,
+        target: () => ({ ...camTarget }),
+        applied: () => ({ ...camApplied }),
+        setEnabled: setCameraEnabled,
+        requestWide: () => camera.requestWide(),
+        skip: () => camera.forceTransition(),
+      },
+      setCameraEnabled, setRoomLifeEnabled,
     };
     // C2a: state before the first interactive frame.
     await Promise.race([
@@ -325,6 +421,23 @@ for (const [elId, zoneId] of [['bedHotspot', 'bed'], ['kitchenHotspot', 'kitchen
       store.setRenderHealth('stage-grade', false, gradeReason || 'webgl-unavailable');
       console.warn('[aquarium] grade degraded: CSS approximation in use (' + (gradeReason || 'webgl-unavailable') + ')');
     }
+    /* Room life (Alive update, Part B): light-only micro-motion
+     * + Orlando weather on the glass. Failure here must never
+     * cost the room: degrade to a still room and log it. */
+    try {
+      placeLifeLayers();
+      life = window.AquariumLife.createRoomLife({
+        lifeCanvas, tvCanvas: tvScreenEl, glowEl: tvGlowEl, glassEl,
+        log: (...a) => console.warn(...a),
+      });
+      window.__aquariumLife = life;
+      life.setEnabled(lifeEnabledCfg);
+      life.start();
+    } catch (err) {
+      console.warn('[aquarium] room life failed to start (still room):', err);
+      life = null;
+    }
+    reflectControls();
     const z = M.ZONES[currentZone];
     placeChar(z.cx, z.feetY, BASE_CLIP, false);
     playClip(BASE_CLIP);

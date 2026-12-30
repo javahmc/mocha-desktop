@@ -93,6 +93,25 @@
     lumGain: 0.80, hiRoll: 150 / 255, shoulder: 0.55, satFactor: 0.88,
     shadowTint: [52 / 255, 34 / 255, 50 / 255], shadowTintAmt: 0.38,
     shadowTintFade: 110 / 255,
+    // step 1b: interior alpha floor (6.4.1 Defect 4 — weak interior
+    // keying lets the room show through her body on some clips).
+    // (i) dilateStrength: blend toward the radius-2 (5x5) max of
+    // the tightened alpha — the measured weakness lives in thin
+    // structures (loc strands etc.), and this thickens them.
+    // Offline on idle-breathing frame 72, measured AFTER the
+    // finish pass (feather + band fade, as displayed): interior
+    // pixels below alpha 200 fell 20.2% -> 5.7% and below 128
+    // fell 13.5% -> 2.9%, while enclosed-gap cores stayed at ~0
+    // and clean silhouette edge spans stayed 1-2px.
+    // (ii) floor*: pixels whose SURROUNDINGS (ring samples of the
+    // tightened alpha, radii in source texels, weighted
+    // 0.5/0.3/0.2) are near-opaque are deep interior, and their
+    // alpha is raised toward the neighborhood value. Near an edge
+    // the neighborhood is mixed, the smoothstep stays at 0, and
+    // the edge melt downstream is untouched.
+    dilateStrength: 0.85,
+    floorStrength: 0.9, floorLo: 0.70, floorHi: 0.92,
+    floorRadii: [3, 8, 16],
     // step 2: light wrap
     warmColor: [1.0, 186 / 255, 120 / 255], warmMax: 0.17, warmLumMax: 0.740,
     coolDim: [0.93, 0.985, 1.09], coolDimAmt: 0.55,
@@ -167,6 +186,51 @@
     return WALK_NATIVE_FACING === 'right' ? dirX < 0 : dirX > 0;
   }
 
+  /* Facing for a traversal IN PROGRESS (6.4.1 Defect 2 — the
+   * moonwalk). pointAt().dirX is the path segment's INTRINSIC
+   * direction (always bed->kitchenette, +1 on both shipped legs);
+   * it says nothing about which way she is actually travelling.
+   * Her world x-direction is the segment direction composed with
+   * the direction of travel along the path: walking the path
+   * backwards (kitchenette->bed) reverses it. The stage's step()
+   * must face her by THIS, never by the raw segment direction —
+   * v6.4.0 used the raw dirX, so every westbound leg moonwalked. */
+  function facingAt(distance, travelDir) {
+    const p = pointAt(distance);
+    const dirX = (travelDir < 0 ? -1 : 1) * p.dirX;
+    return { dirX, flip: flipFor(dirX) };
+  }
+
+  /* Presence idle picker with no-immediate-repeat memory (6.4.1
+   * Defect 3), mirroring the pet engine's dance-draw rule: the
+   * last `memory` picks are excluded from the next draw (memory
+   * capped at pool-1 so the draw can never deadlock). note()
+   * records clips started OUTSIDE the picker (walk arrivals land
+   * on the base clip) so they join the exclusion window too —
+   * v6.4.0 excluded only the single current clip, so the base
+   * clip (also the arrival clip) resurfaced every other pick. */
+  function createIdlePicker(pool, memorySize, rng) {
+    const rand = typeof rng === 'function' ? rng : Math.random;
+    const mem = Math.max(0, Math.min(
+      memorySize == null ? 2 : memorySize, Math.max(0, pool.length - 1)));
+    const hist = [];
+    function note(clipId) {
+      if (!pool.includes(clipId)) return;
+      if (hist[hist.length - 1] === clipId) return;
+      hist.push(clipId);
+      while (hist.length > mem) hist.shift();
+    }
+    function next() {
+      const excluded = new Set(hist.slice(-mem));
+      let candidates = pool.filter((c) => !excluded.has(c));
+      if (!candidates.length) candidates = pool.slice();
+      const pick = candidates[Math.floor(rand() * candidates.length) % candidates.length];
+      note(pick);
+      return pick;
+    }
+    return { next, note, memory: mem, history: () => hist.slice() };
+  }
+
   /* Contact shadow (proof recipe): soft ellipse ~62% of character
    * width; opacity eases slightly with distance from the viewer. */
   function shadowSpec(feetY, charWidthPx) {
@@ -239,7 +303,8 @@
     heightAt, objectHeightAt, CROSS_CHECK, crossCheck,
     ZONES, WALK_PATH, PATH, pointAt, zoneDistance,
     WALK_SPEED_PX_S, walkDurationMs,
-    WALK_NATIVE_FACING, flipFor, shadowSpec, treatmentShadowSpec,
+    WALK_NATIVE_FACING, flipFor, facingAt, createIdlePicker,
+    shadowSpec, treatmentShadowSpec,
     TREATMENT,
     FRIDGE, FRAMES, frameFor, charDisplay,
   };

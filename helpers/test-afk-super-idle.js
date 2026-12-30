@@ -86,7 +86,7 @@ function makeScenario(overrides) {
       env.calls.exit.push(reason);
       env.ambientOpen = false;
     }),
-    isAmbientOpen: () => env.ambientOpen,
+    isAmbientOpen: o.isAmbientOpen || (() => env.ambientOpen),
     isBusy: () => env.busy,
     send: (channel, payload) => env.calls.send.push([channel, payload]),
     say: (text) => env.calls.say.push(text),
@@ -484,6 +484,67 @@ for (const reason of ['prompt-pending', 'music-dancing', 'game-session', 'fullsc
   eq('pollNow evaluates immediately', env.mod.status().state, 'transitioning');
   env.timers.advance(2500);
   eq('pollNow path enters ambient', env.calls.enter, ['afk-super-idle']);
+  env.mod.stop();
+}
+
+// --- 6.4.1 Defect 5: the Aquarium counts as the AFK destination ----
+// main.js (6.4.1) wires isAmbientOpen as "ANY fullscreen experience
+// is open" (modules/fullscreen-experiences autoOpenBlocked over
+// {ambient, aquarium}). These scenarios replicate that exact wiring:
+// ambient window closed, AQUARIUM open. In v6.4.0 the wiring was
+// ambient-only, the module saw "not open", and the sleep scenes
+// took over the aquarium after the idle threshold.
+{
+  const env = makeScenario({
+    aquariumOpen: true,
+    isAmbientOpen: () => env.ambientOpen || env.aquariumOpen,
+  });
+  env.aquariumOpen = true;
+  env.idleSec = 99999; // far past the 90-min threshold
+  env.timers.advance(30000);
+  eq('D5: super-idle never fires while the aquarium is open', env.calls.enter, []);
+  eq('D5: no sleepy quip over the aquarium', env.calls.say, []);
+  eq('D5: still armed (not holding anything)', env.mod.status().state, 'armed');
+  eq('D5: blockedReason is ambient-open', env.mod.status().blockedReason, 'ambient-open');
+  // The user closes the aquarium and walks away: AFK may fire again.
+  env.aquariumOpen = false;
+  env.timers.advance(1000 + 2500);
+  eq('D5: fires normally once the aquarium is closed', env.calls.enter, ['afk-super-idle']);
+  env.mod.stop();
+}
+{
+  // The aquarium opens DURING the stretch transition: the takeover
+  // must abort, not land on top of it.
+  const env = makeScenario({
+    isAmbientOpen: () => env.ambientOpen || env.aquariumOpen,
+  });
+  env.aquariumOpen = false;
+  env.idleSec = 99999;
+  env.timers.advance(1000); // poll -> transitioning (stretch + quip)
+  eq('D5: transition begins with nothing open', env.mod.status().state, 'transitioning');
+  env.aquariumOpen = true; // user opens the aquarium mid-stretch
+  env.timers.advance(2500 + 5000);
+  eq('D5: mid-transition aquarium opening aborts the takeover', env.calls.enter, []);
+  eq('D5: back to armed after abort', env.mod.status().state, 'armed');
+  env.mod.stop();
+}
+{
+  // The module opened the sleep scenes; the user swaps to the
+  // aquarium by hand (ambient closed manually, aquarium opened).
+  // The module must never re-take the screen afterwards.
+  const env = makeScenario({
+    isAmbientOpen: () => env.ambientOpen || env.aquariumOpen,
+  });
+  env.aquariumOpen = false;
+  driveToAmbient(env);
+  eq('D5: module opened ambient first (precondition)', env.calls.enter, ['afk-super-idle']);
+  env.ambientOpen = false;  // user closed the sleep scenes manually
+  env.aquariumOpen = true;  // ...and opened the aquarium instead
+  env.idleSec = 1;          // input: the module wakes what IT opened
+  env.timers.advance(1000);
+  env.idleSec = 99999;      // user goes quiet again, watching the fish
+  env.timers.advance(60000);
+  eq('D5: never re-takes the screen from the aquarium', env.calls.enter, ['afk-super-idle']);
   env.mod.stop();
 }
 
